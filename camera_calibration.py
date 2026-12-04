@@ -33,37 +33,48 @@ MM_PER_IN = 25.4
 
 # ------------------------------------------------------------------ board
 
-def find_board(frame, pattern=PATTERN):
+def find_board(frame, pattern=PATTERN, max_width=2000):
     """Checkerboard inner corners (N x 2, float32) refined to sub-pixel, or None.
 
-    A board far out on the floor is small and squashed (a 25 mm square is a few
-    pixels tall in the 640x360 front view at 2 ft), so when it is not found the
-    search is repeated on the picture enlarged 2x and 3x.
+    A board far out on the floor is small, squashed, a bit blurred and often low in
+    contrast (glare), so several attempts are made, cheapest first:
+    the picture as it is and with local contrast boosted (CLAHE), each at 1x, then
+    enlarged 2x and 3x (while under `max_width` pixels wide).
+
+    Tested Dec 4 on simulated front-camera views (9.7 in up, 11 deg tilt, blur,
+    glare, noise): enlarging 2x took detection from ~22 to ~26-30 in; photos at
+    full 1920x1080 resolution did no better than that, and the classic
+    adaptive-threshold detector found nothing extra while taking ~6 s. Beyond
+    ~30 in the board is seen at ~15 degrees and squashed ~4:1 - use the big board.
     """
     import cv2
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    boosted = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
+    width = gray.shape[1]
     for scale in (1, 2, 3):
-        image = gray if scale == 1 else cv2.resize(gray, None, fx=scale, fy=scale,
-                                                    interpolation=cv2.INTER_CUBIC)
-        corners = _find_board_once(image, pattern)
-        if corners is not None:
-            # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
-            return ((corners + 0.5) / scale - 0.5).astype(np.float32)
+        if scale > 1 and width * scale > max_width:
+            break
+        for source in (gray, boosted):
+            image = source if scale == 1 else cv2.resize(source, None, fx=scale, fy=scale,
+                                                         interpolation=cv2.INTER_CUBIC)
+            corners = _find_sector(image, pattern)
+            if corners is not None:
+                # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
+                return ((corners + 0.5) / scale - 0.5).astype(np.float32)
     return None
 
 
-def _find_board_once(gray, pattern):
+def _find_sector(gray, pattern):
     import cv2
     flags = cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY
-    try:
+    if hasattr(cv2, "findChessboardCornersSB"):
         found, corners = cv2.findChessboardCornersSB(gray, pattern, flags=flags)
-    except AttributeError:   # very old OpenCV
-        found, corners = cv2.findChessboardCorners(gray, pattern)
-        if found:
-            corners = cv2.cornerSubPix(gray, corners, (5, 5), (-1, -1),
-                                       (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.01))
+        return corners.reshape(-1, 2).astype(np.float32) if found else None
+    found, corners = cv2.findChessboardCorners(gray, pattern)     # very old OpenCV
     if not found:
         return None
+    corners = cv2.cornerSubPix(gray, corners, (5, 5), (-1, -1),
+                               (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.01))
     return corners.reshape(-1, 2).astype(np.float32)
 
 
