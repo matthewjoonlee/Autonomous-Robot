@@ -103,6 +103,28 @@ def calibrate_lens(corner_sets, size, pattern=PATTERN, square_mm=SQUARE_MM):
             "rms_px": float(rms), "per_view_px": per_view, "views": len(corner_sets)}
 
 
+def lens_from_ground(image_points, ground_in, size, hfov_deg=90.0):
+    """Lens estimate from floor-board photos alone (no hand-held lens photos).
+
+    All placements lie on the one floor plane seen from one fixed camera, so
+    together they are a single large flat target: fit the focal length and two
+    radial distortion terms (principal point at the image middle). Less exact
+    than calibrate_lens far outside the board positions, fine where they cover.
+    """
+    import cv2
+    width, height = size
+    f = (width / 2) / np.tan(np.radians(hfov_deg) / 2)
+    K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
+    ground = np.asarray(ground_in, np.float64) * MM_PER_IN
+    obj = np.hstack([ground, np.zeros((len(ground), 1))]).astype(np.float32)
+    img = np.asarray(image_points, np.float32).reshape(-1, 1, 2)
+    flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO
+             | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K3)
+    rms, K, dist, _, _ = cv2.calibrateCamera([obj], [img], size, K, np.zeros(5), flags=flags)
+    return {"size": list(size), "camera_matrix": K.tolist(), "distortion": dist.ravel().tolist(),
+            "rms_px": float(rms), "views": 1, "source": "ground"}
+
+
 def undistort_points(points, lens):
     """Pixel points -> normalized undistorted image coordinates (N x 2)."""
     import cv2

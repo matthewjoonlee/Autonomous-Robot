@@ -24,6 +24,9 @@ centerline, how far LEFT (negative = right), e.g. "10 -3". Suggested distances:
 1, 4, 8, 12, 18, 26 in. Both cameras are photographed each time. Type f to fit, q
 to quit.
 
+The lens step is optional: without it, `ground` estimates each lens from the floor
+photos (use more placements, spread across the picture, for that).
+
 Everything is saved under camera_calibration/ (photos + <camera>.json); push it
 and the fit can be rerun or checked anywhere with:  python calibrate_cameras.py fit
 """
@@ -42,6 +45,7 @@ import camera_calibration as cc
 CAMERAS = ("front", "usb")
 GROUND_CSV = cc.ROOT / "ground" / "placements.csv"
 SQUARE_IN = cc.SQUARE_MM / cc.MM_PER_IN
+HFOV_GUESS = {"front": 102.0, "usb": 70.0}   # starting guesses; the fit refines them
 
 
 # ------------------------------------------------------------------ checkerboard PDF
@@ -211,9 +215,7 @@ def read_placements():
 def ground_from_saved(name):
     import cv2
     calibration = cc.load(name) or {}
-    if "lens" not in calibration:
-        raise SystemExit(f"{name}: calibrate the lens first (python calibrate_cameras.py lens {name}).")
-    image_pts, ground, used = [], [], []
+    image_pts, ground, used, size = [], [], [], None
     for row in read_placements():
         if row["camera"] != name:
             continue
@@ -221,6 +223,7 @@ def ground_from_saved(name):
         corners = cc.find_board(frame) if frame is not None else None
         if corners is None:
             continue
+        size = (frame.shape[1], frame.shape[0])
         near = float(row["near_edge_in"]) + SQUARE_IN      # first inner-corner row
         pts, g = cc.ground_points(corners, near_in=near, left_in=float(row["left_in"]))
         image_pts.append(pts)
@@ -228,7 +231,15 @@ def ground_from_saved(name):
         used.append(float(row["near_edge_in"]))
     if not image_pts:
         raise SystemExit(f"{name}: no ground photos with the board found.")
-    fit = cc.fit_ground(np.vstack(image_pts), np.vstack(ground), calibration["lens"])
+    image_pts, ground = np.vstack(image_pts), np.vstack(ground)
+    lens = calibration.get("lens")
+    if lens is None or lens.get("source") == "ground":
+        # No hand-held lens photos: estimate the lens from these floor photos.
+        lens = cc.lens_from_ground(image_pts, ground, size, HFOV_GUESS.get(name, 90.0))
+        cc.save(name, {"lens": lens})
+        print(f"{name} lens estimated from the floor photos (no lens step): "
+              f"{lens['rms_px']:.2f} px")
+    fit = cc.fit_ground(image_pts, ground, lens)
     fit["placements_in"] = used
     cc.save(name, {"ground": fit})
     print(f"{name} ground: {len(used)} placements ({', '.join(f'{d:g}' for d in used)} in), "

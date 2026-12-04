@@ -230,3 +230,21 @@ class ToolTest(unittest.TestCase):
         for number, line in enumerate(table, 1):
             offset = int(line[:10])
             self.assertTrue(data[offset:].startswith(f"{number} 0 obj".encode()))
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class GroundOnlyLensTest(unittest.TestCase):
+    def test_lens_estimated_from_floor_points(self):
+        dist = np.array([-0.2, 0.05, 0, 0, 0])
+        R, t = camera_pose(height_in=14.0, pitch_deg=60.0)
+        # Several board placements: corners every inch, 2-14 in ahead, +-6 in across.
+        xs, ys = np.meshgrid(np.arange(2.0, 14.5, 1.0), np.arange(-6.0, 6.5, 1.0))
+        ground = np.stack([xs.ravel(), ys.ravel()], 1)
+        pixels = project(ground, R, t, dist)
+        keep = (pixels[:, 0] > 0) & (pixels[:, 0] < SIZE[0]) & (pixels[:, 1] > 0) & (pixels[:, 1] < SIZE[1])
+        lens = cc.lens_from_ground(pixels[keep], ground[keep], SIZE, hfov_deg=70)
+        fit = cc.fit_ground(pixels[keep], ground[keep], lens)
+        self.assertLess(fit["error_in_max"], 0.1)
+        calibration = {"lens": lens, "ground": fit}
+        probe = np.array([[5.5, 1.5], [11.2, -3.3]])
+        np.testing.assert_allclose(cc.image_to_ground(project(probe, R, t, dist), calibration), probe, atol=0.1)
