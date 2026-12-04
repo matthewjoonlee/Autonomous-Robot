@@ -73,7 +73,7 @@ def main(argv=None):
 
     import cv2
     from picamera2 import Picamera2
-    from camera_setup import front_bgr, side_bgr
+    from camera_setup import front_bgr, near_bgr
     from capture_quiz3 import grab, with_timeout
 
     front, usb = open_cameras(Picamera2, args)
@@ -98,7 +98,7 @@ def main(argv=None):
                 label = slug(text) if text else last
                 last = label
                 count += 1
-                for name, camera, convert in (("front", front, front_bgr), ("usb", usb, side_bgr)):
+                for name, camera, convert in (("front", front, front_bgr), ("usb", usb, near_bgr)):
                     if camera is None:
                         continue
                     try:

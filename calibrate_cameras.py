@@ -1,0 +1,350 @@
+"""Calibrate the front and near cameras for the bird's-eye view. No motors.
+
+Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
+
+  python calibrate_cameras.py board          # writes checkerboard.pdf: print at 100%
+  python calibrate_cameras.py lens front     # ~20 photos of the board held in view
+  python calibrate_cameras.py lens usb
+  python calibrate_cameras.py ground         # board flat on the floor, 5-6 distances
+  python calibrate_cameras.py view           # bird's-eye picture from both cameras
+
+The board: 9 x 6 squares of 25 mm (8 x 5 inner corners), glued FLAT on stiff card
+or foam board, with the white margin left around it. Check one square is 25 mm.
+
+lens: hold the board in front of the camera at ~20 different places and angles -
+near each corner and edge of the picture, tilted up to ~45 degrees, near and far.
+Press Enter for each photo; only photos where the board is found are kept. The
+tool lists picture areas not covered yet. Type c to calculate, q to quit.
+
+ground: robot on the floor, on its wheels, still. Lay the board FLAT on the floor,
+centered on the robot's centerline, long side across, square to the robot. For
+each placement type the distance from the FRONT BUMPER to the NEAR EDGE of the
+checkered area, in inches (e.g. 2), and if the board's middle is off the
+centerline, how far LEFT (negative = right), e.g. "10 -3". Suggested distances:
+1, 4, 8, 12, 18, 26 in. Both cameras are photographed each time. Type f to fit, q
+to quit.
+
+Everything is saved under camera_calibration/ (photos + <camera>.json); push it
+and the fit can be rerun or checked anywhere with:  python calibrate_cameras.py fit
+"""
+
+import argparse
+import csv
+from datetime import datetime
+from pathlib import Path
+import sys
+import time
+
+import numpy as np
+
+import camera_calibration as cc
+
+CAMERAS = ("front", "usb")
+GROUND_CSV = cc.ROOT / "ground" / "placements.csv"
+SQUARE_IN = cc.SQUARE_MM / cc.MM_PER_IN
+
+
+# ------------------------------------------------------------------ checkerboard PDF
+
+def write_board_pdf(path, squares=(9, 6), square_mm=cc.SQUARE_MM):
+    """Vector PDF of the board on a landscape Letter page, actual size."""
+    pt = 72 / 25.4
+    page_w, page_h = 11 * 72, 8.5 * 72
+    cols, rows = squares
+    size = square_mm * pt
+    x0, y0 = (page_w - cols * size) / 2, (page_h - rows * size) / 2 + 10
+    parts = ["0 g"]
+    for r in range(rows):
+        for c in range(cols):
+            if (r + c) % 2 == 0:
+                parts.append(f"{x0 + c * size:.2f} {y0 + r * size:.2f} {size:.2f} {size:.2f} re f")
+    # 100 mm check line and label along the bottom margin
+    parts.append(f"1 w {x0:.2f} 30 m {x0 + 100 * pt:.2f} 30 l S")
+    parts.append(f"BT /F1 9 Tf {x0:.2f} 16 Td (Print at 100% / actual size. This line = 100 mm; "
+                 f"each square = {square_mm:g} mm. Glue flat.) Tj ET")
+    content = "\n".join(parts).encode()
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.0f} {page_h:.0f}] "
+               f"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".encode(),
+               b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"\nendstream",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    Path(path).write_bytes(bytes(out))
+    return path
+
+
+# ------------------------------------------------------------------ cameras
+
+def open_camera_pair(which=CAMERAS):
+    """{name: (camera, convert)} for the requested cameras that opened."""
+    from picamera2 import Picamera2
+    from calibrate_track import choose_front
+    from camera_setup import front_bgr, front_config, near_bgr, side_config
+    from capture_side_camera import choose_side
+    infos = Picamera2.global_camera_info()
+    opened = {}
+    for name in which:
+        choose, config, convert = ((choose_front, front_config, front_bgr) if name == "front"
+                                   else (choose_side, side_config, near_bgr))
+        try:
+            camera = Picamera2(choose(infos))
+            camera.configure(config(camera))
+            camera.start()
+            opened[name] = (camera, convert)
+        except Exception as exc:
+            print(f"WARNING: {name} camera not opened ({exc}).")
+    time.sleep(2)   # exposure settles
+    return opened
+
+
+def close_cameras(opened):
+    for camera, _ in opened.values():
+        try:
+            camera.stop()
+            camera.close()
+        except Exception:
+            pass
+
+
+def snap(camera, convert):
+    from capture_quiz3 import grab, with_timeout
+    frame, _ = with_timeout(lambda: grab(camera, convert), 3)
+    return frame
+
+
+# ------------------------------------------------------------------ lens
+
+def coverage_gaps(corner_sets, size, cells=(4, 3)):
+    """Picture areas (of a cells grid) no board corner has fallen in yet."""
+    width, height = size
+    hit = np.zeros(cells[::-1], bool)
+    for corners in corner_sets:
+        cx = np.clip((corners[:, 0] / width * cells[0]).astype(int), 0, cells[0] - 1)
+        cy = np.clip((corners[:, 1] / height * cells[1]).astype(int), 0, cells[1] - 1)
+        hit[cy, cx] = True
+    rows = ["top", "middle", "bottom"] if cells[1] == 3 else [str(i) for i in range(cells[1])]
+    names = ["far left", "left", "right", "far right"] if cells[0] == 4 else [str(i) for i in range(cells[0])]
+    return [f"{rows[r]} {names[c]}" for r in range(cells[1]) for c in range(cells[0]) if not hit[r, c]]
+
+
+def lens_from_saved(name):
+    import cv2
+    folder = cc.ROOT / f"lens_{name}"
+    corner_sets, size = [], None
+    for path in sorted(folder.glob("*.png")):
+        frame = cv2.imread(str(path))
+        corners = cc.find_board(frame)
+        if corners is not None:
+            corner_sets.append(corners)
+            size = (frame.shape[1], frame.shape[0])
+    if len(corner_sets) < 8:
+        raise SystemExit(f"{name}: only {len(corner_sets)} usable board photos in {folder}; need 15-25.")
+    lens = cc.calibrate_lens(corner_sets, size)
+    cc.save(name, {"lens": lens})
+    print(f"{name} lens: {lens['views']} photos, reprojection error {lens['rms_px']:.2f} px "
+          f"(good: under 0.5; redo bad photos if over 1)")
+    worst = sorted(zip(lens["per_view_px"], sorted(folder.glob("*.png"))), reverse=True)[:3]
+    for err, path in worst:
+        if err > 2 * np.median(lens["per_view_px"]) and err > 0.5:
+            print(f"   {path.name}: {err:.2f} px - blurry or moved? delete it and run fit")
+    return lens
+
+
+def run_lens(name):
+    import cv2
+    opened = open_camera_pair([name])
+    if name not in opened:
+        return 1
+    folder = cc.ROOT / f"lens_{name}"
+    folder.mkdir(parents=True, exist_ok=True)
+    corner_sets = []
+    for path in sorted(folder.glob("*.png")):   # keep earlier photos
+        corners = cc.find_board(cv2.imread(str(path)))
+        if corners is not None:
+            corner_sets.append(corners)
+    print(f"{len(corner_sets)} earlier photos kept in {folder}")
+    size = None
+    try:
+        while True:
+            text = input("\nEnter = photo, c = calculate, q = quit: ").strip().lower()
+            if text == "q":
+                break
+            if text == "c":
+                lens_from_saved(name)
+                continue
+            frame = snap(*opened[name])
+            size = (frame.shape[1], frame.shape[0])
+            corners = cc.find_board(frame)
+            if corners is None:
+                print("  board NOT found - whole board in view, flat, lit, not blurred?")
+                continue
+            path = folder / f"{datetime.now():%Y%m%d_%H%M%S}.png"
+            cv2.imwrite(str(path), frame)
+            corner_sets.append(corners)
+            gaps = coverage_gaps(corner_sets, size)
+            print(f"  kept ({len(corner_sets)} photos)." + (f"  Not covered yet: {', '.join(gaps)}" if gaps
+                                                             else "  All picture areas covered."))
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        close_cameras(opened)
+    return 0
+
+
+# ------------------------------------------------------------------ ground
+
+def read_placements():
+    if not GROUND_CSV.exists():
+        return []
+    return list(csv.DictReader(GROUND_CSV.open()))
+
+
+def ground_from_saved(name):
+    import cv2
+    calibration = cc.load(name) or {}
+    if "lens" not in calibration:
+        raise SystemExit(f"{name}: calibrate the lens first (python calibrate_cameras.py lens {name}).")
+    image_pts, ground, used = [], [], []
+    for row in read_placements():
+        if row["camera"] != name:
+            continue
+        frame = cv2.imread(str(cc.ROOT / "ground" / row["file"]))
+        corners = cc.find_board(frame) if frame is not None else None
+        if corners is None:
+            continue
+        near = float(row["near_edge_in"]) + SQUARE_IN      # first inner-corner row
+        pts, g = cc.ground_points(corners, near_in=near, left_in=float(row["left_in"]))
+        image_pts.append(pts)
+        ground.append(g)
+        used.append(float(row["near_edge_in"]))
+    if not image_pts:
+        raise SystemExit(f"{name}: no ground photos with the board found.")
+    fit = cc.fit_ground(np.vstack(image_pts), np.vstack(ground), calibration["lens"])
+    fit["placements_in"] = used
+    cc.save(name, {"ground": fit})
+    print(f"{name} ground: {len(used)} placements ({', '.join(f'{d:g}' for d in used)} in), "
+          f"{fit['points']} corners; error median {fit['error_in_median']:.2f} in, "
+          f"max {fit['error_in_max']:.2f} in; covers x {fit['x_range_in'][0]:.1f} to {fit['x_range_in'][1]:.1f} in")
+    if fit["error_in_max"] > 0.5:
+        print("   max error over 0.5 in: a distance typed wrong, the board not flat/square, or the robot moved")
+    return fit
+
+
+def run_ground():
+    import cv2
+    opened = open_camera_pair()
+    if not opened:
+        return 1
+    folder = cc.ROOT / "ground"
+    folder.mkdir(parents=True, exist_ok=True)
+    new_file = not GROUND_CSV.exists()
+    try:
+        with GROUND_CSV.open("a", newline="") as handle:
+            writer = csv.writer(handle)
+            if new_file:
+                writer.writerow(["file", "camera", "near_edge_in", "left_in", "time"])
+            while True:
+                text = input("\nBumper to near edge of the checkers, inches [left offset] "
+                             "(f = fit, q = quit): ").strip().lower()
+                if text == "q":
+                    break
+                if text == "f":
+                    for name in opened:
+                        try:
+                            ground_from_saved(name)
+                        except SystemExit as exc:
+                            print(exc)
+                    continue
+                try:
+                    values = [float(v) for v in text.split()]
+                    near, left = values[0], (values[1] if len(values) > 1 else 0.0)
+                except (ValueError, IndexError):
+                    print("  type a number, e.g. 4 or 10 -3")
+                    continue
+                stamp = datetime.now()
+                for name, (camera, convert) in opened.items():
+                    frame = snap(camera, convert)
+                    corners = cc.find_board(frame)
+                    file = f"{stamp:%Y%m%d_%H%M%S}_{name}_{near:g}in.png"
+                    cv2.imwrite(str(folder / file), frame)
+                    writer.writerow([file, name, near, left, stamp.isoformat(timespec="seconds")])
+                    handle.flush()
+                    print(f"  {name}: " + ("board found" if corners is not None else "board not in view"))
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        close_cameras(opened)
+    return 0
+
+
+# ------------------------------------------------------------------ view
+
+def run_view(files=None):
+    import cv2
+    calibrations, names = [], []
+    for name in ("usb", "front"):          # near camera first: it wins up close
+        calibration = cc.load(name)
+        if calibration and "lens" in calibration and "ground" in calibration:
+            calibrations.append(calibration)
+            names.append(name)
+    if not calibrations:
+        raise SystemExit("No calibrated camera yet: run lens and ground first.")
+    if files:
+        frames = [cv2.imread(f) for f in files]
+    else:
+        opened = open_camera_pair(names)
+        try:
+            frames = [snap(*opened[n]) if n in opened else None for n in names]
+        finally:
+            close_cameras(opened)
+    view = cc.BirdEye(calibrations)
+    top = view.render(frames)
+    out = cc.ROOT / f"bird_eye_{datetime.now():%Y%m%d_%H%M%S}.png"
+    cv2.imwrite(str(out), top)
+    for name, frame in zip(names, frames):
+        if frame is not None and not files:
+            cv2.imwrite(str(out.with_name(out.stem + f"_{name}.png")), frame)
+    print(f"Saved {out} (top = farthest; grid lines every 6 in from the bumper; "
+          f"cameras: {' + '.join(names)})")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="step", required=True)
+    sub.add_parser("board", help="write checkerboard.pdf")
+    lens = sub.add_parser("lens", help="lens photos + calibration for one camera")
+    lens.add_argument("camera", choices=CAMERAS)
+    sub.add_parser("ground", help="board-on-the-floor photos from both cameras")
+    sub.add_parser("fit", help="recompute lens + ground from the saved photos")
+    view = sub.add_parser("view", help="save a bird's-eye picture")
+    view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
+    args = parser.parse_args(argv)
+    if args.step == "board":
+        print(f"Wrote {write_board_pdf(Path('checkerboard.pdf'))}: print at 100% (actual size), landscape.")
+        return 0
+    if args.step == "lens":
+        return run_lens(args.camera)
+    if args.step == "ground":
+        return run_ground()
+    if args.step == "fit":
+        for name in CAMERAS:
+            if (cc.ROOT / f"lens_{name}").exists():
+                lens_from_saved(name)
+            if any(r["camera"] == name for r in read_placements()):
+                ground_from_saved(name)
+        return 0
+    return run_view(args.files or None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

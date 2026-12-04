@@ -156,3 +156,77 @@ class LensTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class ToolTest(unittest.TestCase):
+    """calibrate_cameras.py fit + view on simulated saved photos."""
+
+    def setUp(self):
+        import tempfile
+        import calibrate_cameras as tool
+        self.tool = tool
+        self.tmp = Path(tempfile.mkdtemp())
+        self.saved = (cc.ROOT, tool.GROUND_CSV)
+        cc.ROOT = self.tmp
+        tool.GROUND_CSV = self.tmp / "ground" / "placements.csv"
+
+    def tearDown(self):
+        cc.ROOT, self.tool.GROUND_CSV = self.saved
+
+    def lens_photos(self, name, count=16):
+        folder = self.tmp / f"lens_{name}"
+        folder.mkdir(parents=True)
+        rng = np.random.default_rng(1)
+        px = 30
+        board = np.full((8 * px, 11 * px), 255, np.uint8)
+        for r in range(6):
+            for c in range(9):
+                if (r + c) % 2 == 0:
+                    board[(r + 1) * px:(r + 2) * px, (c + 1) * px:(c + 2) * px] = 0
+        s = cc.SQUARE_MM / px
+        h, w = board.shape
+        corners_mm = np.float64([[0, 0, 0], [w * s, 0, 0], [w * s, h * s, 0], [0, h * s, 0]]) - [s * px, s * px, 0]
+        made = 0
+        while made < count:
+            rvec = rng.normal(0, 0.3, 3)
+            tvec = np.array([rng.uniform(-90, 0), rng.uniform(-70, -10), rng.uniform(300, 420)])
+            pix, _ = cv2.projectPoints(corners_mm, rvec, tvec, K, np.zeros(5))
+            pix = pix.reshape(-1, 2).astype(np.float32)
+            if pix.min() < 0 or pix[:, 0].max() > SIZE[0] or pix[:, 1].max() > SIZE[1]:
+                continue
+            H = cv2.getPerspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]), pix)
+            img = cv2.warpPerspective(board, H, SIZE, borderValue=120)
+            cv2.imwrite(str(folder / f"{made:02d}.png"), cv2.cvtColor(img, cv2.COLOR_GRAY2BGR))
+            made += 1
+
+    def test_fit_and_view(self):
+        self.lens_photos("usb")
+        folder = self.tmp / "ground"
+        folder.mkdir()
+        with self.tool.GROUND_CSV.open("w") as f:
+            f.write("file,camera,near_edge_in,left_in,time\n")
+            for k, near_edge in enumerate((1.0, 5.0, 9.0)):
+                frame = render_floor_board(near_edge + SQUARE_IN)
+                name = f"g{k}.png"
+                cv2.imwrite(str(folder / name), frame)
+                f.write(f"{name},usb,{near_edge},0,t\n")
+        lens = self.tool.lens_from_saved("usb")
+        self.assertLess(lens["rms_px"], 0.5)
+        fit = self.tool.ground_from_saved("usb")
+        self.assertLess(fit["error_in_max"], 0.15)
+        frame_path = folder / "g1.png"
+        self.assertEqual(self.tool.run_view([str(frame_path)]), 0)
+        self.assertTrue(list(self.tmp.glob("bird_eye_*.png")))
+
+    def test_board_pdf(self):
+        path = self.tool.write_board_pdf(self.tmp / "board.pdf")
+        data = path.read_bytes()
+        self.assertTrue(data.startswith(b"%PDF-1.4"))
+        xref = int(data.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+        self.assertTrue(data[xref:].startswith(b"xref"))
+        # every object offset in the xref table points at "N 0 obj"
+        table = data[xref:].split(b"\n")[3:8]
+        for number, line in enumerate(table, 1):
+            offset = int(line[:10])
+            self.assertTrue(data[offset:].startswith(f"{number} 0 obj".encode()))

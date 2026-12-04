@@ -26,6 +26,19 @@ SIDE_SIZE = (640, 480)
 LEGACY_FRONT_SIZE = (640, 480)
 
 
+# Pi Camera Module 3 focus, locked: autofocus would change the lens geometry (and with
+# it every calibration). Dioptres = 1 / metres: 1.0 = focused at 1 m; the wide lens's
+# depth of field covers the road from ~25 cm out and the signs.
+FRONT_LENS_POSITION = 1.0
+
+
+def _focus_controls(camera):
+    controls = getattr(camera, "camera_controls", {}) or {}
+    if "AfMode" in controls and "LensPosition" in controls:
+        return {"AfMode": 0, "LensPosition": FRONT_LENS_POSITION}   # 0 = manual
+    return {}
+
+
 def front_config(camera, legacy=False):
     """Picamera2 configuration for the full-view front camera.
 
@@ -36,12 +49,14 @@ def front_config(camera, legacy=False):
         return camera.create_video_configuration(
             main={"size": LEGACY_FRONT_SIZE, "format": "XRGB8888"}, queue=False)
     main = {"size": FRONT_SIZE, "format": "XRGB8888"}
+    controls = _focus_controls(camera)
     try:
         return camera.create_video_configuration(
-            main=main, sensor={"output_size": FRONT_SENSOR_MODE, "bit_depth": 10}, queue=False)
+            main=main, sensor={"output_size": FRONT_SENSOR_MODE, "bit_depth": 10}, queue=False,
+            controls=controls)
     except TypeError:  # older Picamera2 without the sensor= argument
         return camera.create_video_configuration(
-            main=main, raw={"size": FRONT_SENSOR_MODE}, queue=False)
+            main=main, raw={"size": FRONT_SENSOR_MODE}, queue=False, controls=controls)
 
 
 def side_config(camera):
@@ -61,3 +76,10 @@ def side_bgr(array):
     if (frame.shape[1], frame.shape[0]) != SIDE_SIZE:
         frame = cv2.resize(frame, SIDE_SIZE, interpolation=cv2.INTER_AREA)
     return frame
+
+
+def near_bgr(array):
+    """USB camera as the downward NEAR camera (Dec 4 bumper mount): 640x480 BGR, turned
+    the right way up. It is mounted upside down, so its picture is rotated 180 degrees;
+    after this the top of the image is farthest from the robot, like the front camera."""
+    return cv2.rotate(side_bgr(array), cv2.ROTATE_180)
