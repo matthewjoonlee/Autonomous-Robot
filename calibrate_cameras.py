@@ -3,6 +3,7 @@
 Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
 
   python calibrate_cameras.py board          # writes checkerboard.pdf: print at 100%
+  python calibrate_cameras.py floor          # EASIEST: board anywhere on the floor, no measuring
   python calibrate_cameras.py lens front     # ~20 photos of the board held in view
   python calibrate_cameras.py lens usb
   python calibrate_cameras.py ground         # board flat on the floor, 5-6 distances
@@ -24,6 +25,14 @@ centerline, how far LEFT (negative = right), e.g. "10 -3". Suggested distances:
 1, 4, 8, 12, 18, 26 in. Both cameras are photographed each time. Type f to fit, q
 to quit.
 
+floor (easiest; replaces lens + ground): the board lies FLAT on the floor anywhere
+in a camera's view, any angle, nothing measured. Press Enter for a photo from both
+cameras, then move the board (or the robot) and repeat, ~15 times: spread over the
+picture - near, far, left, right, turned. Each camera needs ~8+ photos where it
+found the board. Type f to fit, q to quit. The only measurement is once, where
+each lens sits relative to the front bumper (--front-x, --usb-x; inches ahead of
+the bumper, negative = behind): front -5.3 (13.5 cm behind) by default, usb 0.
+
 The lens step is optional: without it, `ground` estimates each lens from the floor
 photos (use more placements, spread across the picture, for that).
 
@@ -43,6 +52,7 @@ import numpy as np
 import camera_calibration as cc
 
 CAMERAS = ("front", "usb")
+CAM_X_DEFAULT = {"front": -5.3, "usb": 0.0}   # lens ahead of the bumper, inches
 GROUND_CSV = cc.ROOT / "ground" / "placements.csv"
 SQUARE_IN = cc.SQUARE_MM / cc.MM_PER_IN
 HFOV_GUESS = {"front": 102.0, "usb": 70.0}   # starting guesses; the fit refines them
@@ -297,6 +307,71 @@ def run_ground():
     return 0
 
 
+# ------------------------------------------------------------------ floor (no measuring)
+
+def floor_from_saved(name, cam_x=None):
+    import cv2
+    folder = cc.ROOT / "floor"
+    corner_sets, size = [], None
+    for path in sorted(folder.glob(f"*_{name}.png")):
+        frame = cv2.imread(str(path))
+        corners = cc.find_board(frame)
+        if corners is not None:
+            corner_sets.append(corners)
+            size = (frame.shape[1], frame.shape[0])
+    if len(corner_sets) < 5:
+        print(f"{name}: only {len(corner_sets)} floor photos with the board found; need 8+.")
+        return None
+    if cam_x is None:
+        cam_x = (cc.load(name) or {}).get("ground", {}).get("cam_x_in", CAM_X_DEFAULT[name])
+    calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name])
+    cc.save(name, calibration)
+    g = calibration["ground"]
+    print(f"{name}: {len(corner_sets)} photos. Camera {g['height_in']:.1f} in above the floor, tilted "
+          f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper.")
+    print(f"   check: board squares measure {cc.SQUARE_MM / cc.MM_PER_IN:.2f} in +- "
+          f"{g['square_error_in_median']:.02f} (worst {g['square_error_in_max']:.02f}); lens fit "
+          f"{calibration['lens']['rms_px']:.2f} px. Good: worst under 0.1 in, fit under 1 px.")
+    if g["height_spread_in"] > 1.0 or g["square_error_in_max"] > 0.2:
+        print("   uneven: was the board flat and the robot on its wheels? More photos spread over the picture help.")
+    return calibration
+
+
+def run_floor(cam_x):
+    import cv2
+    opened = open_camera_pair()
+    if not opened:
+        return 1
+    folder = cc.ROOT / "floor"
+    folder.mkdir(parents=True, exist_ok=True)
+    found = {name: [] for name in opened}
+    try:
+        while True:
+            text = input("\nEnter = photo, f = fit, q = quit: ").strip().lower()
+            if text == "q":
+                break
+            if text == "f":
+                for name in opened:
+                    floor_from_saved(name, cam_x[name])
+                continue
+            stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
+            for name, (camera, convert) in opened.items():
+                frame = snap(camera, convert)
+                corners = cc.find_board(frame)
+                if corners is None:
+                    print(f"  {name}: board not in view")
+                    continue
+                cv2.imwrite(str(folder / f"{stamp}_{name}.png"), frame)
+                found[name].append(corners)
+                gaps = coverage_gaps(found[name], (frame.shape[1], frame.shape[0]))
+                print(f"  {name}: kept ({len(found[name])})" + (f"; not covered yet: {', '.join(gaps)}" if gaps else ""))
+    except (KeyboardInterrupt, EOFError):
+        print()
+    finally:
+        close_cameras(opened)
+    return 0
+
+
 # ------------------------------------------------------------------ view
 
 def run_view(files=None):
@@ -335,8 +410,14 @@ def main(argv=None):
     sub.add_parser("board", help="write checkerboard.pdf")
     lens = sub.add_parser("lens", help="lens photos + calibration for one camera")
     lens.add_argument("camera", choices=CAMERAS)
-    sub.add_parser("ground", help="board-on-the-floor photos from both cameras")
-    sub.add_parser("fit", help="recompute lens + ground from the saved photos")
+    floor = sub.add_parser("floor", help="board anywhere on the floor, no measuring (easiest)")
+    sub.add_parser("ground", help="board-on-the-floor photos at measured distances")
+    fit = sub.add_parser("fit", help="recompute from the saved photos")
+    for p in (floor, fit):
+        p.add_argument("--front-x", type=float, default=None,
+                       help="front lens position, inches ahead of the bumper (default -5.3)")
+        p.add_argument("--usb-x", type=float, default=None,
+                       help="near (usb) lens position, inches ahead of the bumper (default 0)")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
@@ -347,8 +428,14 @@ def main(argv=None):
         return run_lens(args.camera)
     if args.step == "ground":
         return run_ground()
+    cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}
+    if args.step == "floor":
+        return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()})
     if args.step == "fit":
         for name in CAMERAS:
+            if list((cc.ROOT / "floor").glob(f"*_{name}.png")):
+                floor_from_saved(name, cam_x[name])
+                continue
             if (cc.ROOT / f"lens_{name}").exists():
                 lens_from_saved(name)
             if any(r["camera"] == name for r in read_placements()):

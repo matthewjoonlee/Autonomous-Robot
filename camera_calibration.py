@@ -125,6 +125,70 @@ def lens_from_ground(image_points, ground_in, size, hfov_deg=90.0):
             "rms_px": float(rms), "views": 1, "source": "ground"}
 
 
+def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90.0,
+                      pattern=PATTERN, square_mm=SQUARE_MM):
+    """Lens AND ground from photos of the board lying flat ANYWHERE on the floor.
+
+    Nothing is measured: every photo shows the same floor plane from the same fixed
+    camera, so the board poses give the camera's height above the floor and its
+    tilt and roll. The only things photos cannot give are where the lens sits on
+    the robot: `cam_x_in` (lens ahead of the bumper, inches; negative = behind)
+    and `cam_y_in` (left of the centerline). The camera is taken to face straight
+    ahead (yaw 0).
+
+    Robot x is the camera's viewing direction projected on the floor.
+    """
+    import cv2
+    width, height = size
+    f = (width / 2) / np.tan(np.radians(hfov_deg) / 2)
+    K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
+    obj = board_object_points(pattern, square_mm)
+    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c in corner_sets]
+    # All views share one plane orientation, so fix the principal point and aspect
+    # ratio (the focal length is then still determined) and fit k1, k2.
+    flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO
+             | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K3)
+    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera([obj] * len(images), images, size, K,
+                                                     np.zeros(5), flags=flags)
+    lens = {"size": list(size), "camera_matrix": K.tolist(), "distortion": dist.ravel().tolist(),
+            "rms_px": float(rms), "views": len(images), "source": "floor"}
+    normals, heights = [], []
+    for rvec, tvec in zip(rvecs, tvecs):
+        R, _ = cv2.Rodrigues(rvec)
+        n = R[:, 2].copy()
+        t = tvec.ravel()
+        if n @ t > 0:          # make n point from the floor up toward the camera
+            n = -n
+        normals.append(n)
+        heights.append(-(n @ t) / MM_PER_IN)
+    n = np.mean(normals, axis=0)
+    n /= np.linalg.norm(n)
+    h = float(np.median(heights))
+    forward = np.array([0.0, 0.0, 1.0]) - n[2] * n
+    forward /= np.linalg.norm(forward)
+    left = np.cross(n, forward)
+    # Ground point of ray d: P = s d with n.P = -h  ->  x = (-h f.d + cam_x n.d) / (n.d)
+    H = np.stack([-h * forward + cam_x_in * n, -h * left + cam_y_in * n, n])
+    spread = np.degrees(np.arccos(np.clip([v @ n for v in normals], -1, 1)))
+    ground = {"homography": H.tolist(), "front_sign": -1.0, "method": "floor",
+              "height_in": h, "tilt_deg": float(np.degrees(np.arcsin(-n[2]))),
+              "roll_deg": float(np.degrees(np.arcsin(n[0]))), "cam_x_in": cam_x_in,
+              "cam_y_in": cam_y_in, "height_spread_in": float(np.ptp(heights)),
+              "normal_spread_deg": float(spread.max())}
+    # Check: neighbouring corners on the floor should come out one square apart.
+    calibration = {"lens": lens, "ground": ground}
+    errors = []
+    cols, rows = pattern
+    for corners in corner_sets:
+        g = image_to_ground(corners, calibration).reshape(rows, cols, 2)
+        steps = np.concatenate([np.linalg.norm(np.diff(g, axis=0), axis=2).ravel(),
+                                np.linalg.norm(np.diff(g, axis=1), axis=2).ravel()])
+        errors.extend(np.abs(steps - square_mm / MM_PER_IN))
+    ground["square_error_in_median"] = float(np.median(errors))
+    ground["square_error_in_max"] = float(np.max(errors))
+    return calibration
+
+
 def undistort_points(points, lens):
     """Pixel points -> normalized undistorted image coordinates (N x 2)."""
     import cv2

@@ -248,3 +248,46 @@ class GroundOnlyLensTest(unittest.TestCase):
         calibration = {"lens": lens, "ground": fit}
         probe = np.array([[5.5, 1.5], [11.2, -3.3]])
         np.testing.assert_allclose(cc.image_to_ground(project(probe, R, t, dist), calibration), probe, atol=0.1)
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class FloorCalibrationTest(unittest.TestCase):
+    def test_board_anywhere_gives_height_tilt_and_inches(self):
+        R_t = camera_pose(height_in=14.0, pitch_deg=60.0, x_in=-1.0)
+        corner_sets = []
+        for near, left, lengthwise in [(1.5, 0, False), (3, 2.5, False), (4, -2.5, True), (6, 0, False),
+                                       (2, -2, False), (5, 2, True), (8, 1, False), (3.5, -1, False)]:
+            frame = render_floor_board(near, left, lengthwise, R_t=R_t)
+            corners = cc.find_board(frame)
+            if corners is not None:
+                corner_sets.append(corners)
+        self.assertGreaterEqual(len(corner_sets), 6)
+        calibration = cc.floor_calibration(corner_sets, SIZE, cam_x_in=-1.0, hfov_deg=70)
+        g = calibration["ground"]
+        self.assertAlmostEqual(g["height_in"], 14.0, delta=0.3)
+        self.assertAlmostEqual(g["tilt_deg"], 60.0, delta=1.0)
+        self.assertLess(g["square_error_in_max"], 0.1)
+        R, t = R_t
+        probe = np.array([[3.0, 0.0], [7.5, 2.0], [10.0, -3.0]])
+        np.testing.assert_allclose(cc.image_to_ground(project(probe, R, t), calibration), probe, atol=0.2)
+        np.testing.assert_allclose(cc.ground_to_image(probe, calibration), project(probe, R, t), atol=1.5)
+        self.assertTrue(np.isnan(cc.ground_to_image(np.array([[-40.0, 0.0]]), calibration)[0, 0]))
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class FloorToolTest(ToolTest):
+    def test_floor_fit_and_view(self):
+        folder = self.tmp / "floor"
+        folder.mkdir()
+        R_t = camera_pose(height_in=14.0, pitch_deg=60.0, x_in=0.0)
+        for k, (near, left, lengthwise) in enumerate([(1.5, 0, False), (3, 2.5, False), (4, -2.5, True),
+                                                      (6, 0, False), (2, -2, False), (5, 2, True),
+                                                      (8, 1, False), (3.5, -1, False)]):
+            cv2.imwrite(str(folder / f"t{k:02d}_usb.png"), render_floor_board(near, left, lengthwise, R_t=R_t))
+        calibration = self.tool.floor_from_saved("usb", 0.0)
+        self.assertAlmostEqual(calibration["ground"]["height_in"], 14.0, delta=0.3)
+        self.assertEqual(self.tool.run_view([str(folder / "t03_usb.png")]), 0)
+        self.assertTrue(list(self.tmp.glob("bird_eye_*.png")))
+
+    test_fit_and_view = None
+    test_board_pdf = None
