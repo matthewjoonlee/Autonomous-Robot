@@ -31,9 +31,26 @@ MM_PER_IN = 25.4
 # ------------------------------------------------------------------ board
 
 def find_board(frame, pattern=PATTERN):
-    """Checkerboard inner corners (N x 2, float32) refined to sub-pixel, or None."""
+    """Checkerboard inner corners (N x 2, float32) refined to sub-pixel, or None.
+
+    A board far out on the floor is small and squashed (a 25 mm square is a few
+    pixels tall in the 640x360 front view at 2 ft), so when it is not found the
+    search is repeated on the picture enlarged 2x and 3x.
+    """
     import cv2
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    for scale in (1, 2, 3):
+        image = gray if scale == 1 else cv2.resize(gray, None, fx=scale, fy=scale,
+                                                    interpolation=cv2.INTER_CUBIC)
+        corners = _find_board_once(image, pattern)
+        if corners is not None:
+            # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
+            return ((corners + 0.5) / scale - 0.5).astype(np.float32)
+    return None
+
+
+def _find_board_once(gray, pattern):
+    import cv2
     flags = cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY
     try:
         found, corners = cv2.findChessboardCornersSB(gray, pattern, flags=flags)

@@ -291,3 +291,22 @@ class FloorToolTest(ToolTest):
 
     test_fit_and_view = None
     test_board_pdf = None
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class FarBoardTest(unittest.TestCase):
+    def test_small_far_board_found_by_enlarging(self):
+        # Front-camera-like view: 640x360, ~102 deg wide, 9.65 in up, 17 deg tilt.
+        global K, SIZE
+        saved = K, SIZE
+        try:
+            f = 320 / np.tan(np.radians(51))
+            K, SIZE = np.array([[f, 0, 320], [0, f, 180], [0, 0, 1]]), (640, 360)
+            R, t = camera_pose(9.65, 17, -5.3)
+            frame = render_floor_board(20.0, 0, False, R_t=(R, t))
+            corners = cc.find_board(frame)
+            self.assertIsNotNone(corners)
+            pts, g = cc.ground_points(corners, near_in=20.0)
+            self.assertLess(np.median(np.linalg.norm(pts - project(g, R, t), axis=1)), 0.6)
+        finally:
+            K, SIZE = saved
