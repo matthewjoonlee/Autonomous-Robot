@@ -1,0 +1,275 @@
+"""Camera calibration: lens distortion and the ground plane, for the bird's-eye view.
+
+Robot ground coordinates (inches), shared by every camera:
+    x  forward from the FRONT BUMPER (0 = bumper face, + = ahead of the robot)
+    y  sideways from the robot's centerline (+ = LEFT)
+
+Two steps per camera (calibrate_cameras.py runs them on the Pi):
+1. Lens: ~20 photos of a checkerboard held at different angles and places in
+   the view -> camera matrix + distortion (cv2.calibrateCamera, rational model,
+   which handles the Pi Wide lens's ~102 degree view).
+2. Ground: the checkerboard lying flat on the floor at measured distances ahead
+   of the bumper -> a homography from undistorted (normalized) image points to
+   ground inches. The floor is flat, so this one 3x3 matrix is the whole
+   camera-to-ground geometry; it holds as long as the mount does not move.
+
+Results: camera_calibration/<camera>.json (lens + ground). bird_eye() turns a
+frame into a top-down image in ground inches; image_to_ground() converts pixels.
+"""
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent / "camera_calibration"
+PATTERN = (8, 5)          # inner corners (9 x 6 squares)
+SQUARE_MM = 25.0
+MM_PER_IN = 25.4
+
+
+# ------------------------------------------------------------------ board
+
+def find_board(frame, pattern=PATTERN):
+    """Checkerboard inner corners (N x 2, float32) refined to sub-pixel, or None."""
+    import cv2
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+    flags = cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_EXHAUSTIVE | cv2.CALIB_CB_ACCURACY
+    try:
+        found, corners = cv2.findChessboardCornersSB(gray, pattern, flags=flags)
+    except AttributeError:   # very old OpenCV
+        found, corners = cv2.findChessboardCorners(gray, pattern)
+        if found:
+            corners = cv2.cornerSubPix(gray, corners, (5, 5), (-1, -1),
+                                       (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.01))
+    if not found:
+        return None
+    return corners.reshape(-1, 2).astype(np.float32)
+
+
+def board_object_points(pattern=PATTERN, square_mm=SQUARE_MM):
+    """Board corner positions in mm on the board plane (z = 0), detection order."""
+    cols, rows = pattern
+    grid = np.zeros((rows * cols, 3), np.float32)
+    grid[:, :2] = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2) * square_mm
+    return grid
+
+
+def ground_points(corners, pattern=PATTERN, near_in=0.0, left_in=0.0, square_mm=SQUARE_MM):
+    """Ground (x forward, y left) inches for each detected corner of a board lying flat.
+
+    `near_in`: distance from the bumper to the board's NEAREST row of inner corners.
+    `left_in`: how far the board's middle is left of the robot's centerline.
+    The board may lie either way round (long side across or along the road); the
+    corner rows nearest the bottom of the image are taken as nearest the robot,
+    and image right as the robot's right. Returns (corners, ground), both N x 2,
+    with corners reordered to match.
+    """
+    cols, rows = pattern
+    grid = np.asarray(corners, np.float32).reshape(rows, cols, 2)
+    along_cols = grid[:, -1] - grid[:, 0]       # moving along a row
+    along_rows = grid[-1] - grid[0]             # moving down the rows
+    # The axis that moves more up/down in the image is the forward axis: make it axis 0.
+    if abs(along_cols[:, 1].mean()) > abs(along_rows[:, 1].mean()):
+        grid = grid.transpose(1, 0, 2)
+    # Forward index 0 = nearest the robot = lowest in the image (largest y).
+    if grid[0, :, 1].mean() < grid[-1, :, 1].mean():
+        grid = grid[::-1]
+    # Lateral index increasing to the image's right.
+    if grid[:, 0, 0].mean() > grid[:, -1, 0].mean():
+        grid = grid[:, ::-1]
+    n_forward, n_side = grid.shape[:2]
+    square_in = square_mm / MM_PER_IN
+    i, j = np.mgrid[0:n_forward, 0:n_side]
+    x = near_in + i * square_in
+    y = left_in + ((n_side - 1) / 2 - j) * square_in   # image right = robot right = -y
+    return grid.reshape(-1, 2), np.stack([x.ravel(), y.ravel()], axis=1).astype(np.float32)
+
+
+# ------------------------------------------------------------------ lens
+
+def calibrate_lens(corner_sets, size, pattern=PATTERN, square_mm=SQUARE_MM):
+    """Camera matrix and distortion from several board views. Returns a dict."""
+    import cv2
+    objects = [board_object_points(pattern, square_mm)] * len(corner_sets)
+    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c in corner_sets]
+    flags = cv2.CALIB_RATIONAL_MODEL
+    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera(objects, images, size, None, None, flags=flags)
+    per_view = []
+    for obj, img, r, t in zip(objects, images, rvecs, tvecs):
+        projected, _ = cv2.projectPoints(obj, r, t, K, dist)
+        per_view.append(float(np.sqrt(np.mean(np.sum((projected - img) ** 2, axis=2)))))
+    return {"size": list(size), "camera_matrix": K.tolist(), "distortion": dist.ravel().tolist(),
+            "rms_px": float(rms), "per_view_px": per_view, "views": len(corner_sets)}
+
+
+def undistort_points(points, lens):
+    """Pixel points -> normalized undistorted image coordinates (N x 2)."""
+    import cv2
+    K = np.array(lens["camera_matrix"], np.float64)
+    dist = np.array(lens["distortion"], np.float64)
+    pts = np.asarray(points, np.float64).reshape(-1, 1, 2)
+    return cv2.undistortPoints(pts, K, dist).reshape(-1, 2)
+
+
+def distort_points(normalized, lens):
+    """Normalized undistorted coordinates -> pixel points (inverse of undistort_points)."""
+    import cv2
+    K = np.array(lens["camera_matrix"], np.float64)
+    dist = np.array(lens["distortion"], np.float64)
+    n = np.asarray(normalized, np.float64).reshape(-1, 2)
+    pts3 = np.hstack([n, np.ones((len(n), 1))]).reshape(-1, 1, 3)
+    pixels, _ = cv2.projectPoints(pts3, np.zeros(3), np.zeros(3), K, dist)
+    return pixels.reshape(-1, 2)
+
+
+# ------------------------------------------------------------------ ground
+
+def fit_ground(image_points, ground, lens):
+    """Homography normalized-image -> ground inches, plus fit errors (inches)."""
+    import cv2
+    norm = undistort_points(image_points, lens).astype(np.float32)
+    ground = np.asarray(ground, np.float32)
+    H, inliers = cv2.findHomography(norm, ground, cv2.RANSAC, 0.5)
+    if H is None:
+        raise ValueError("ground fit failed: check the board distances")
+    predicted = _apply(H, norm)
+    error = np.linalg.norm(predicted - ground, axis=1)
+    # Which sign of w means "in front of the camera" (checked on the calibration points).
+    w = (np.hstack([norm, np.ones((len(norm), 1))]) @ H.T)[:, 2]
+    return {"homography": H.tolist(), "front_sign": float(np.sign(np.median(w))),
+            "points": int(len(ground)), "inliers": int(inliers.sum()),
+            "error_in_median": float(np.median(error)), "error_in_max": float(error.max()),
+            "x_range_in": [float(ground[:, 0].min()), float(ground[:, 0].max())]}
+
+
+def _apply(H, points):
+    p = np.hstack([np.asarray(points, np.float64), np.ones((len(points), 1))]) @ np.asarray(H).T
+    return (p[:, :2] / p[:, 2:3]).astype(np.float32)
+
+
+def image_to_ground(pixels, calibration):
+    """Pixel points -> ground (x forward, y left) inches for a calibrated camera."""
+    norm = undistort_points(pixels, calibration["lens"])
+    return _apply(calibration["ground"]["homography"], norm)
+
+
+def ground_to_image(ground, calibration):
+    """Ground inches -> pixels; NaN where the point is behind the camera or off-image."""
+    H_inv = np.linalg.inv(np.array(calibration["ground"]["homography"], np.float64))
+    g = np.asarray(ground, np.float64).reshape(-1, 2)
+    p = np.hstack([g, np.ones((len(g), 1))]) @ H_inv.T
+    w = p[:, 2]
+    norm = p[:, :2] / w[:, None]
+    pixels = distort_points(norm, calibration["lens"])
+    width, height = calibration["lens"]["size"]
+    # Valid: in front of the camera, and inside the image's undistorted bounds
+    # (far outside the calibrated view the distortion model folds back on itself).
+    sign = calibration["ground"].get("front_sign", 1.0)
+    bounds = _normalized_bounds(calibration["lens"])
+    ok = ((np.sign(w) == sign) & (norm[:, 0] >= bounds[0]) & (norm[:, 0] <= bounds[1])
+          & (norm[:, 1] >= bounds[2]) & (norm[:, 1] <= bounds[3])
+          & (pixels[:, 0] >= 0) & (pixels[:, 0] <= width - 1)
+          & (pixels[:, 1] >= 0) & (pixels[:, 1] <= height - 1))
+    pixels[~ok] = np.nan
+    return pixels
+
+
+def _normalized_bounds(lens):
+    key = (tuple(np.ravel(lens["camera_matrix"])), tuple(lens["distortion"]), tuple(lens["size"]))
+    cached = _BOUNDS.get(key)
+    if cached is None:
+        width, height = lens["size"]
+        edge = np.concatenate([
+            np.stack([np.linspace(0, width - 1, 50), np.zeros(50)], 1),
+            np.stack([np.linspace(0, width - 1, 50), np.full(50, height - 1)], 1),
+            np.stack([np.zeros(50), np.linspace(0, height - 1, 50)], 1),
+            np.stack([np.full(50, width - 1), np.linspace(0, height - 1, 50)], 1)])
+        n = undistort_points(edge, lens)
+        cached = _BOUNDS[key] = (n[:, 0].min(), n[:, 0].max(), n[:, 1].min(), n[:, 1].max())
+    return cached
+
+
+_BOUNDS = {}
+
+
+# ------------------------------------------------------------------ bird's-eye view
+
+class BirdEye:
+    """Top-down image of the ground from one or more calibrated cameras.
+
+    The view covers x_range (forward, inches from the bumper) by y_range (left
+    positive) at `px_per_in`; the top of the image is farthest ahead. Each camera
+    fills the ground it sees; where two overlap, the one listed FIRST wins up to
+    `handover_in` and the other beyond it (near camera first, then forward).
+    """
+
+    def __init__(self, calibrations, x_range=(0.0, 48.0), y_range=(-18.0, 18.0), px_per_in=8,
+                 handover_in=12.0):
+        import cv2
+        self.x_range, self.y_range, self.scale = x_range, y_range, px_per_in
+        width = int(round((y_range[1] - y_range[0]) * px_per_in))
+        height = int(round((x_range[1] - x_range[0]) * px_per_in))
+        self.size = (width, height)
+        cols, rows = np.meshgrid(np.arange(width), np.arange(height))
+        ground = np.stack([self.row_to_x(rows.ravel() + 0.5), self.col_to_y(cols.ravel() + 0.5)], 1)
+        self.maps, owner = [], np.full(height * width, -1)
+        for k, calibration in enumerate(calibrations):
+            pixels = ground_to_image(ground, calibration)
+            valid = ~np.isnan(pixels[:, 0])
+            if k == 0:
+                take = valid
+            else:
+                take = valid & ((owner < 0) | (ground[:, 0] > handover_in))
+            owner[take] = k
+            map_x = pixels[:, 0].reshape(height, width).astype(np.float32)
+            map_y = pixels[:, 1].reshape(height, width).astype(np.float32)
+            self.maps.append((map_x, map_y))
+        self.owner = owner.reshape(height, width)
+        self._cv2 = cv2
+
+    def row_to_x(self, row):
+        return self.x_range[1] - np.asarray(row, np.float64) / self.scale
+
+    def col_to_y(self, col):
+        return self.y_range[1] - np.asarray(col, np.float64) / self.scale
+
+    def ground_to_pixel(self, x, y):
+        return (int(round((self.y_range[1] - y) * self.scale)), int(round((self.x_range[1] - x) * self.scale)))
+
+    def render(self, frames, grid_in=6.0):
+        """Frames (same order as the calibrations; None = missing) -> top-down BGR image."""
+        cv2 = self._cv2
+        width, height = self.size
+        out = np.zeros((height, width, 3), np.uint8)
+        for k, (frame, (map_x, map_y)) in enumerate(zip(frames, self.maps)):
+            if frame is None:
+                continue
+            warped = cv2.remap(frame, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+            mask = self.owner == k
+            out[mask] = warped[mask]
+        if grid_in:
+            for x in np.arange(np.ceil(self.x_range[0] / grid_in) * grid_in, self.x_range[1] + 1e-6, grid_in):
+                _, row = self.ground_to_pixel(x, 0)
+                cv2.line(out, (0, row), (width - 1, row), (80, 80, 80), 1)
+                cv2.putText(out, f"{x:.0f}", (2, max(10, row - 2)), cv2.FONT_HERSHEY_SIMPLEX, 0.35,
+                            (200, 200, 200), 1)
+            col, _ = self.ground_to_pixel(0, 0)
+            cv2.line(out, (col, 0), (col, height - 1), (80, 80, 80), 1)
+        return out
+
+
+# ------------------------------------------------------------------ files
+
+def save(camera, data, root=ROOT):
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"{camera}.json"
+    current = json.loads(path.read_text()) if path.exists() else {}
+    current.update(data)
+    path.write_text(json.dumps(current, indent=2))
+    return path
+
+
+def load(camera, root=ROOT):
+    path = root / f"{camera}.json"
+    return json.loads(path.read_text()) if path.exists() else None

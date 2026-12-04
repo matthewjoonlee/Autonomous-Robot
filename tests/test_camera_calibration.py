@@ -1,0 +1,158 @@
+"""camera_calibration: a simulated camera above a simulated floor checkerboard."""
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import camera_calibration as cc  # noqa: E402
+
+try:
+    import cv2
+except ImportError:  # pragma: no cover
+    cv2 = None
+
+K = np.array([[420.0, 0, 320], [0, 420.0, 240], [0, 0, 1]])
+SIZE = (640, 480)
+SQUARE_IN = cc.SQUARE_MM / cc.MM_PER_IN
+
+
+def camera_pose(height_in=14.0, pitch_deg=60.0, x_in=-1.0):
+    """World: x forward (from the bumper), y left, z up. Returns R (world->camera), t."""
+    th = np.radians(pitch_deg)
+    forward = np.array([np.cos(th), 0, -np.sin(th)])
+    right = np.array([0.0, -1.0, 0.0])
+    down = np.cross(forward, right)
+    R = np.stack([right, down, forward])
+    centre = np.array([x_in, 0.0, height_in])
+    return R, -R @ centre
+
+
+def project(ground_xy, R, t, dist=None):
+    pts = np.hstack([np.asarray(ground_xy, np.float64), np.zeros((len(ground_xy), 1))])
+    rvec, _ = cv2.Rodrigues(R)
+    pixels, _ = cv2.projectPoints(pts, rvec, t, K, np.zeros(8) if dist is None else dist)
+    return pixels.reshape(-1, 2)
+
+
+def render_floor_board(near_in, left_in=0.0, lengthwise=False, R_t=None):
+    """Image of a 9x6-square board lying on the floor, nearest inner-corner row at near_in."""
+    R, t = R_t or camera_pose()
+    px_per_sq = 40
+    cols_sq, rows_sq = 9, 6        # squares across x rows along
+    board = np.full(((rows_sq + 2) * px_per_sq, (cols_sq + 2) * px_per_sq), 255, np.uint8)
+    for r in range(rows_sq):
+        for c in range(cols_sq):
+            if (r + c) % 2 == 0:
+                y0, x0 = (r + 1) * px_per_sq, (c + 1) * px_per_sq
+                board[y0:y0 + px_per_sq, x0:x0 + px_per_sq] = 0
+    # Board pixel (u right, v down) -> ground. Board laid with its long side ACROSS
+    # the road (u -> robot's right) unless lengthwise (u -> forward).
+    s = SQUARE_IN / px_per_sq
+    first_inner = 2 * px_per_sq            # inner corners start one square into the pattern
+    if not lengthwise:
+        # v down the board image = toward the robot; nearest inner row at v = (rows_sq) * px
+        def to_ground(u, v):
+            x = near_in + ((rows_sq) * px_per_sq - v) * s
+            y = left_in - (u - (cols_sq + 2) * px_per_sq / 2) * s
+            return x, y
+    else:
+        def to_ground(u, v):
+            x = near_in + (u - first_inner) * s
+            y = left_in + (v - (rows_sq + 2) * px_per_sq / 2) * s
+            return x, y
+    h, w = board.shape
+    corners_b = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    ground = np.array([to_ground(u, v) for u, v in corners_b])
+    corners_i = project(ground, R, t).astype(np.float32)
+    H = cv2.getPerspectiveTransform(corners_b, corners_i)
+    image = np.full((SIZE[1], SIZE[0]), 128, np.uint8)
+    warped = cv2.warpPerspective(board, H, SIZE, borderValue=128)
+    mask = cv2.warpPerspective(np.ones_like(board), H, SIZE) > 0
+    image[mask] = warped[mask]
+    return cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+
+
+LENS = {"size": list(SIZE), "camera_matrix": K.tolist(), "distortion": [0.0] * 8}
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class GroundTest(unittest.TestCase):
+    def collect(self, placements, **kw):
+        image_pts, ground = [], []
+        for near, left, lengthwise in placements:
+            frame = render_floor_board(near, left, lengthwise, **kw)
+            corners = cc.find_board(frame)
+            self.assertIsNotNone(corners, f"board at {near} in not found")
+            pts, g = cc.ground_points(corners, near_in=near, left_in=left)
+            image_pts.append(pts)
+            ground.append(g)
+        return np.vstack(image_pts), np.vstack(ground)
+
+    def test_ground_fit_recovers_inches(self):
+        pts, ground = self.collect([(3.0, 0.0, False), (7.0, 2.0, False), (11.0, -2.0, False)])
+        fit = cc.fit_ground(pts, ground, LENS)
+        self.assertLess(fit["error_in_max"], 0.1)
+        calibration = {"lens": LENS, "ground": fit}
+        # Any floor point: projected with the true camera, read back in inches.
+        R, t = camera_pose()
+        truth = np.array([[4.0, 0.0], [10.0, 3.0], [15.0, -4.0]])
+        back = cc.image_to_ground(project(truth, R, t), calibration)
+        np.testing.assert_allclose(back, truth, atol=0.1)
+        pixels = cc.ground_to_image(truth, calibration)
+        np.testing.assert_allclose(pixels, project(truth, R, t), atol=0.5)
+
+    def test_board_lengthwise_gives_same_ground(self):
+        pts, ground = self.collect([(4.0, 0.0, True)])
+        fit = cc.fit_ground(pts, ground, LENS)
+        self.assertLess(fit["error_in_max"], 0.1)
+
+    def test_points_behind_camera_or_off_image_are_nan(self):
+        pts, ground = self.collect([(3.0, 0.0, False), (9.0, 0.0, False)])
+        calibration = {"lens": LENS, "ground": cc.fit_ground(pts, ground, LENS)}
+        pixels = cc.ground_to_image(np.array([[-30.0, 0.0], [5.0, 0.0], [200.0, 0.0]]), calibration)
+        self.assertTrue(np.isnan(pixels[0, 0]))
+        self.assertFalse(np.isnan(pixels[1, 0]))
+        self.assertTrue(np.isnan(pixels[2, 0]))
+
+    def test_bird_eye_puts_board_where_it_is(self):
+        pts, ground = self.collect([(3.0, 0.0, False), (9.0, 0.0, False)])
+        calibration = {"lens": LENS, "ground": cc.fit_ground(pts, ground, LENS)}
+        view = cc.BirdEye([calibration], x_range=(0, 20), y_range=(-10, 10), px_per_in=10)
+        frame = render_floor_board(6.0, 0.0)
+        top = view.render([frame], grid_in=0)
+        # The checkerboard's inner corners are found again in the top-down image,
+        # one square (~0.98 in) apart.
+        corners = cc.find_board(top)
+        self.assertIsNotNone(corners)
+        _, g = cc.ground_points(corners)
+        spacing = np.median(np.abs(np.diff(np.sort(np.unique(np.round(g[:, 0], 3))))))
+        self.assertAlmostEqual(spacing, 1.0, delta=0.05)
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class LensTest(unittest.TestCase):
+    def test_recovers_camera_matrix_and_distortion(self):
+        rng = np.random.default_rng(0)
+        dist = np.array([-0.25, 0.08, 0.0, 0.0, -0.01, 0, 0, 0])
+        obj = cc.board_object_points()
+        views = []
+        for _ in range(18):
+            rvec = rng.normal(0, 0.35, 3)
+            tvec = np.array([rng.uniform(-60, 60), rng.uniform(-40, 40), rng.uniform(250, 450)])
+            pixels, _ = cv2.projectPoints(obj, rvec, tvec, K, dist)
+            pixels = pixels.reshape(-1, 2) + rng.normal(0, 0.2, (len(obj), 2))
+            if pixels.min() > 0 and pixels[:, 0].max() < SIZE[0] and pixels[:, 1].max() < SIZE[1]:
+                views.append(pixels.astype(np.float32))
+        lens = cc.calibrate_lens(views, SIZE)
+        self.assertLess(lens["rms_px"], 0.5)
+        Kf = np.array(lens["camera_matrix"])
+        self.assertAlmostEqual(Kf[0, 0], 420, delta=10)
+        # Undistort then distort returns the same pixel.
+        pts = np.array([[50.0, 60.0], [320.0, 240.0], [600.0, 420.0]])
+        np.testing.assert_allclose(cc.distort_points(cc.undistort_points(pts, lens), lens), pts, atol=0.5)
+
+
+if __name__ == "__main__":
+    unittest.main()
