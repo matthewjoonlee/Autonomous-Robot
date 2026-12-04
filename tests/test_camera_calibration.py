@@ -310,3 +310,18 @@ class FarBoardTest(unittest.TestCase):
             self.assertLess(np.median(np.linalg.norm(pts - project(g, R, t), axis=1)), 0.6)
         finally:
             K, SIZE = saved
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class BigBoardTest(unittest.TestCase):
+    def test_big_board_is_recognized(self):
+        px = 40
+        cols_sq, rows_sq = cc.BOARDS["big"][2]
+        board = np.full(((rows_sq + 2) * px, (cols_sq + 2) * px), 255, np.uint8)
+        for r in range(rows_sq):
+            for c in range(cols_sq):
+                if (r + c) % 2 == 0:
+                    board[(r + 1) * px:(r + 2) * px, (c + 1) * px:(c + 2) * px] = 0
+        corners = cc.find_board(cv2.cvtColor(board, cv2.COLOR_GRAY2BGR), cc.BOARDS["big"][0])
+        self.assertEqual(len(corners), 12)
+        self.assertIsNone(cc.find_board(cv2.cvtColor(board, cv2.COLOR_GRAY2BGR)))

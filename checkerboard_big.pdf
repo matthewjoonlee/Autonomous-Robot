@@ -1,0 +1,44 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 470 >>
+stream
+0 g
+77.10 60.88 127.56 127.56 re f
+332.22 60.88 127.56 127.56 re f
+587.34 60.88 127.56 127.56 re f
+204.66 188.44 127.56 127.56 re f
+459.78 188.44 127.56 127.56 re f
+77.10 316.00 127.56 127.56 re f
+332.22 316.00 127.56 127.56 re f
+587.34 316.00 127.56 127.56 re f
+204.66 443.56 127.56 127.56 re f
+459.78 443.56 127.56 127.56 re f
+1 w 77.10 30 m 360.57 30 l S
+BT /F1 9 Tf 77.10 16 Td (Print at 100% / actual size. This line = 100 mm; each square = 45 mm. Glue flat.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000762 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+832
+%%EOF

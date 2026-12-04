@@ -9,8 +9,11 @@ Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
   python calibrate_cameras.py ground         # board flat on the floor, 5-6 distances
   python calibrate_cameras.py view           # bird's-eye picture from both cameras
 
-The board: 9 x 6 squares of 25 mm (8 x 5 inner corners), glued FLAT on stiff card
-or foam board, with the white margin left around it. Check one square is 25 mm.
+The boards: checkerboard.pdf, 9 x 6 squares of 25 mm, and checkerboard_big.pdf, 5 x 4
+squares of 45 mm for the front camera farther out (small squares are only a few
+pixels there). Glue FLAT on stiff card or foam board, keep the white margin, check
+the square size with a ruler. Say which board is down: floor --board big. Both
+kinds of photos are used together by the fit.
 
 lens: hold the board in front of the camera at ~20 different places and angles -
 near each corner and edge of the picture, tilted up to ~45 degrees, near and far.
@@ -313,11 +316,16 @@ def floor_from_saved(name, cam_x=None):
     import cv2
     folder = cc.ROOT / "floor"
     corner_sets, size = [], None
-    for path in sorted(folder.glob(f"*_{name}.png")):
+    # The board is named in the file (…_<camera>_big.png for the big one), never
+    # guessed: the big board's 4 x 3 corners also fit inside the standard board,
+    # and one missed standard detection was once read as a (wrong) big board.
+    files = [(p, "standard") for p in folder.glob(f"*_{name}.png")]
+    files += [(p, "big") for p in folder.glob(f"*_{name}_big.png")]
+    for path, board in sorted(files):
         frame = cv2.imread(str(path))
-        corners = cc.find_board(frame)
+        corners = cc.find_board(frame, cc.BOARDS[board][0])
         if corners is not None:
-            corner_sets.append(corners)
+            corner_sets.append((corners, board))
             size = (frame.shape[1], frame.shape[0])
     if len(corner_sets) < 5:
         print(f"{name}: only {len(corner_sets)} floor photos with the board found; need 8+.")
@@ -329,15 +337,15 @@ def floor_from_saved(name, cam_x=None):
     g = calibration["ground"]
     print(f"{name}: {len(corner_sets)} photos. Camera {g['height_in']:.1f} in above the floor, tilted "
           f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper.")
-    print(f"   check: board squares measure {cc.SQUARE_MM / cc.MM_PER_IN:.2f} in +- "
-          f"{g['square_error_in_median']:.02f} (worst {g['square_error_in_max']:.02f}); lens fit "
+    print(f"   check: board squares come out their real size +- "
+          f"{g['square_error_in_median']:.02f} in (worst {g['square_error_in_max']:.02f}); lens fit "
           f"{calibration['lens']['rms_px']:.2f} px. Good: worst under 0.1 in, fit under 1 px.")
     if g["height_spread_in"] > 1.0 or g["square_error_in_max"] > 0.2:
         print("   uneven: was the board flat and the robot on its wheels? More photos spread over the picture help.")
     return calibration
 
 
-def run_floor(cam_x):
+def run_floor(cam_x, board="standard"):
     import cv2
     opened = open_camera_pair()
     if not opened:
@@ -357,14 +365,19 @@ def run_floor(cam_x):
             stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
             for name, (camera, convert) in opened.items():
                 frame = snap(camera, convert)
-                corners = cc.find_board(frame)
+                corners = cc.find_board(frame, cc.BOARDS[board][0])
                 if corners is None:
-                    print(f"  {name}: board not in view")
+                    # Kept for checking why (push it); not used by the fit.
+                    (folder / "missed").mkdir(exist_ok=True)
+                    cv2.imwrite(str(folder / "missed" / f"{stamp}_{name}.png"), frame)
+                    print(f"  {name}: board not found (photo kept in floor/missed)")
                     continue
-                cv2.imwrite(str(folder / f"{stamp}_{name}.png"), frame)
+                suffix = "" if board == "standard" else f"_{board}"
+                cv2.imwrite(str(folder / f"{stamp}_{name}{suffix}.png"), frame)
                 found[name].append(corners)
+                print(f"  {name}: {board} board", end="")
                 gaps = coverage_gaps(found[name], (frame.shape[1], frame.shape[0]))
-                print(f"  {name}: kept ({len(found[name])})" + (f"; not covered yet: {', '.join(gaps)}" if gaps else ""))
+                print(f", kept ({len(found[name])})" + (f"; not covered yet: {', '.join(gaps)}" if gaps else ""))
     except (KeyboardInterrupt, EOFError):
         print()
     finally:
@@ -407,10 +420,12 @@ def run_view(files=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="step", required=True)
-    sub.add_parser("board", help="write checkerboard.pdf")
+    sub.add_parser("board", help="write checkerboard.pdf and checkerboard_big.pdf")
     lens = sub.add_parser("lens", help="lens photos + calibration for one camera")
     lens.add_argument("camera", choices=CAMERAS)
     floor = sub.add_parser("floor", help="board anywhere on the floor, no measuring (easiest)")
+    floor.add_argument("--board", choices=sorted(cc.BOARDS), default="standard",
+                       help="which printed board is on the floor (big = checkerboard_big.pdf)")
     sub.add_parser("ground", help="board-on-the-floor photos at measured distances")
     fit = sub.add_parser("fit", help="recompute from the saved photos")
     for p in (floor, fit):
@@ -422,7 +437,10 @@ def main(argv=None):
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
     if args.step == "board":
-        print(f"Wrote {write_board_pdf(Path('checkerboard.pdf'))}: print at 100% (actual size), landscape.")
+        _, square, squares = cc.BOARDS["big"]
+        for path in (write_board_pdf(Path("checkerboard.pdf")),
+                     write_board_pdf(Path("checkerboard_big.pdf"), squares, square)):
+            print(f"Wrote {path}: print at 100% (actual size), landscape.")
         return 0
     if args.step == "lens":
         return run_lens(args.camera)
@@ -430,10 +448,10 @@ def main(argv=None):
         return run_ground()
     cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}
     if args.step == "floor":
-        return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()})
+        return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()}, args.board)
     if args.step == "fit":
         for name in CAMERAS:
-            if list((cc.ROOT / "floor").glob(f"*_{name}.png")):
+            if list((cc.ROOT / "floor").glob(f"*_{name}*.png")):
                 floor_from_saved(name, cam_x[name])
                 continue
             if (cc.ROOT / f"lens_{name}").exists():

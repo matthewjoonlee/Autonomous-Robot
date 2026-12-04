@@ -25,6 +25,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent / "camera_calibration"
 PATTERN = (8, 5)          # inner corners (9 x 6 squares)
 SQUARE_MM = 25.0
+# Printable boards: name -> (inner corners, square mm, squares). The big one is for
+# the front camera farther out, where 25 mm squares are only a few pixels tall.
+BOARDS = {"standard": (PATTERN, SQUARE_MM, (9, 6)), "big": ((4, 3), 45.0, (5, 4))}
 MM_PER_IN = 25.4
 
 
@@ -157,16 +160,28 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     """
     import cv2
     width, height = size
-    f = (width / 2) / np.tan(np.radians(hfov_deg) / 2)
-    K = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
-    obj = board_object_points(pattern, square_mm)
-    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c in corner_sets]
+    views = [c if isinstance(c, tuple) else (c, None) for c in corner_sets]
+    boards = [(pattern, square_mm) if b is None else BOARDS[b][:2] for _, b in views]
+    objects = [board_object_points(pat, sq) for pat, sq in boards]
+    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c, _ in views]
     # All views share one plane orientation, so fix the principal point and aspect
     # ratio (the focal length is then still determined) and fit k1, k2.
     flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO
              | cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K3)
-    rms, K, dist, rvecs, tvecs = cv2.calibrateCamera([obj] * len(images), images, size, K,
-                                                     np.zeros(5), flags=flags)
+    # The solver can settle on a wrong focal length from a poor starting guess (Dec 4:
+    # the usb photos fit 0.49 px on the Pi but 3.4 px from another start), so try
+    # several starting fields of view and keep the best fit.
+    best = None
+    for guess in sorted({hfov_deg, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0}):
+        f = (width / 2) / np.tan(np.radians(guess) / 2)
+        K0 = np.array([[f, 0, width / 2], [0, f, height / 2], [0, 0, 1]], np.float64)
+        try:
+            result = cv2.calibrateCamera(objects, images, size, K0, np.zeros(5), flags=flags)
+        except cv2.error:
+            continue
+        if best is None or result[0] < best[0]:
+            best = result
+    rms, K, dist, rvecs, tvecs = best
     lens = {"size": list(size), "camera_matrix": K.tolist(), "distortion": dist.ravel().tolist(),
             "rms_px": float(rms), "views": len(images), "source": "floor"}
     normals, heights = [], []
@@ -195,12 +210,11 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     # Check: neighbouring corners on the floor should come out one square apart.
     calibration = {"lens": lens, "ground": ground}
     errors = []
-    cols, rows = pattern
-    for corners in corner_sets:
+    for (corners, _), ((cols, rows), sq) in zip(views, boards):
         g = image_to_ground(corners, calibration).reshape(rows, cols, 2)
         steps = np.concatenate([np.linalg.norm(np.diff(g, axis=0), axis=2).ravel(),
                                 np.linalg.norm(np.diff(g, axis=1), axis=2).ravel()])
-        errors.extend(np.abs(steps - square_mm / MM_PER_IN))
+        errors.extend(np.abs(steps - sq / MM_PER_IN))
     ground["square_error_in_median"] = float(np.median(errors))
     ground["square_error_in_max"] = float(np.max(errors))
     return calibration
@@ -364,7 +378,8 @@ class BirdEye:
 
 # ------------------------------------------------------------------ files
 
-def save(camera, data, root=ROOT):
+def save(camera, data, root=None):
+    root = ROOT if root is None else root
     root.mkdir(parents=True, exist_ok=True)
     path = root / f"{camera}.json"
     current = json.loads(path.read_text()) if path.exists() else {}
@@ -373,6 +388,7 @@ def save(camera, data, root=ROOT):
     return path
 
 
-def load(camera, root=ROOT):
+def load(camera, root=None):
+    root = ROOT if root is None else root
     path = root / f"{camera}.json"
     return json.loads(path.read_text()) if path.exists() else None
