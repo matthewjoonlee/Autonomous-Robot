@@ -277,17 +277,23 @@ class FloorCalibrationTest(unittest.TestCase):
         # Board taped on a 4 cm block: the camera is 4 cm closer to the board than to the floor.
         raise_in = 4 / 2.54
         on_block = camera_pose(height_in=14.0 - raise_in, pitch_deg=60.0, x_in=-1.0)
-        corner_sets = [c for c in (cc.find_board(render_floor_board(near, left, lengthwise, R_t=on_block))
-                                   for near, left, lengthwise in
-                                   [(1.5, 0, False), (3, 2.5, False), (4, -2.5, True), (6, 0, False),
-                                    (2, -2, False), (5, 2, True), (8, 1, False), (3.5, -1, False)])
-                       if c is not None]
-        calibration = cc.floor_calibration(corner_sets, SIZE, cam_x_in=-1.0, hfov_deg=70,
-                                           board_raise_in=raise_in)
+        on_floor = camera_pose(height_in=14.0, pitch_deg=60.0, x_in=-1.0)
+        corner_sets = []
+        for k, (near, left, lengthwise) in enumerate(
+                [(1.5, 0, False), (3, 2.5, False), (4, -2.5, True), (6, 0, False),
+                 (2, -2, False), (5, 2, True), (8, 1, False), (3.5, -1, False)]):
+            raised = k % 2 == 0          # mixed: half on the block, half on the floor
+            corners = cc.find_board(render_floor_board(near, left, lengthwise,
+                                                       R_t=on_block if raised else on_floor))
+            if corners is not None:
+                corner_sets.append((corners, "standard", raise_in if raised else 0.0))
+        self.assertGreaterEqual(len(corner_sets), 6)
+        calibration = cc.floor_calibration(corner_sets, SIZE, cam_x_in=-1.0, hfov_deg=70)
         g = calibration["ground"]
         self.assertAlmostEqual(g["height_in"], 14.0, delta=0.3)
+        self.assertLess(g["height_spread_in"], 0.5)
         self.assertLess(g["square_error_in_max"], 0.1)
-        R, t = camera_pose(height_in=14.0, pitch_deg=60.0, x_in=-1.0)    # the real floor
+        R, t = on_floor
         probe = np.array([[3.0, 0.0], [7.5, 2.0], [10.0, -3.0]])
         np.testing.assert_allclose(cc.image_to_ground(project(probe, R, t), calibration), probe, atol=0.2)
 
@@ -304,6 +310,14 @@ class FloorToolTest(ToolTest):
             cv2.imwrite(str(folder / f"t{k:02d}_usb.png"), render_floor_board(near, left, lengthwise, R_t=R_t))
         calibration = self.tool.floor_from_saved("usb", 0.0)
         self.assertAlmostEqual(calibration["ground"]["height_in"], 14.0, delta=0.3)
+        # Photos of the board on a 4 cm block, named …_r4cm, mix in without moving the result.
+        on_block = camera_pose(height_in=14.0 - 4 / 2.54, pitch_deg=60.0, x_in=0.0)
+        for k, (near, left) in enumerate([(2.5, 1), (4.5, -1), (6.5, 0), (3, -2)]):
+            cv2.imwrite(str(folder / f"u{k:02d}_usb_r4cm.png"), render_floor_board(near, left, R_t=on_block))
+        calibration = self.tool.floor_from_saved("usb", 0.0)
+        self.assertEqual(calibration["ground"]["raised_views"], 4)
+        self.assertAlmostEqual(calibration["ground"]["height_in"], 14.0, delta=0.3)
+        self.assertLess(calibration["ground"]["height_spread_in"], 0.5)
         self.assertEqual(self.tool.run_view([str(folder / "t03_usb.png")]), 0)
         self.assertTrue(list(self.tmp.glob("bird_eye_*.png")))
 

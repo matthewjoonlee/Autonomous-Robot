@@ -157,7 +157,7 @@ def lens_from_ground(image_points, ground_in, size, hfov_deg=90.0):
 
 
 def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90.0,
-                      pattern=PATTERN, square_mm=SQUARE_MM, board_raise_in=0.0):
+                      pattern=PATTERN, square_mm=SQUARE_MM):
     """Lens AND ground from photos of the board lying flat ANYWHERE on the floor.
 
     Nothing is measured: every photo shows the same floor plane from the same fixed
@@ -167,18 +167,20 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     and `cam_y_in` (left of the centerline). The camera is taken to face straight
     ahead (yaw 0).
 
-    `board_raise_in`: how far the board's surface sat above the floor (e.g. taped
-    on a 4 cm block). The board poses measure the camera's height above the BOARD,
-    so this is added to get the height above the floor the robot drives on.
+    Each view is corners, (corners, board name) or (corners, board name, raise_in),
+    where raise_in is how far the board's surface sat above the floor (e.g. taped
+    on a 4 cm block). A board pose measures the camera's height above the BOARD, so
+    the raise is added back; floor and raised photos can be mixed.
 
     Robot x is the camera's viewing direction projected on the floor.
     """
     import cv2
     width, height = size
-    views = [c if isinstance(c, tuple) else (c, None) for c in corner_sets]
-    boards = [(pattern, square_mm) if b is None else BOARDS[b][:2] for _, b in views]
+    views = [(tuple(c) + (None, 0.0))[:3] if isinstance(c, tuple) else (c, None, 0.0) for c in corner_sets]
+    boards = [(pattern, square_mm) if b is None else BOARDS[b][:2] for _, b, _ in views]
+    raises = [float(r or 0.0) for _, _, r in views]
     objects = [board_object_points(pat, sq) for pat, sq in boards]
-    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c, _ in views]
+    images = [np.asarray(c, np.float32).reshape(-1, 1, 2) for c, _, _ in views]
     # All views share one plane orientation, so fix the principal point and aspect
     # ratio (the focal length is then still determined) and fit k1, k2.
     flags = (cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_FIX_PRINCIPAL_POINT | cv2.CALIB_FIX_ASPECT_RATIO
@@ -200,17 +202,17 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     lens = {"size": list(size), "camera_matrix": K.tolist(), "distortion": dist.ravel().tolist(),
             "rms_px": float(rms), "views": len(images), "source": "floor"}
     normals, heights = [], []
-    for rvec, tvec in zip(rvecs, tvecs):
+    for rvec, tvec, raise_in in zip(rvecs, tvecs, raises):
         R, _ = cv2.Rodrigues(rvec)
         n = R[:, 2].copy()
         t = tvec.ravel()
         if n @ t > 0:          # make n point from the floor up toward the camera
             n = -n
         normals.append(n)
-        heights.append(-(n @ t) / MM_PER_IN)
+        heights.append(-(n @ t) / MM_PER_IN + raise_in)
     n = np.mean(normals, axis=0)
     n /= np.linalg.norm(n)
-    h = float(np.median(heights)) + board_raise_in
+    h = float(np.median(heights))
     forward = np.array([0.0, 0.0, 1.0]) - n[2] * n
     forward /= np.linalg.norm(forward)
     left = np.cross(n, forward)
@@ -220,17 +222,18 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     ground = {"homography": H.tolist(), "front_sign": -1.0, "method": "floor",
               "height_in": h, "tilt_deg": float(np.degrees(np.arcsin(-n[2]))),
               "roll_deg": float(np.degrees(np.arcsin(n[0]))), "cam_x_in": cam_x_in,
-              "cam_y_in": cam_y_in, "board_raise_in": board_raise_in,
+              "cam_y_in": cam_y_in, "raised_views": sum(r > 0 for r in raises),
               "height_spread_in": float(np.ptp(heights)),
               "normal_spread_deg": float(spread.max())}
-    # Check: neighbouring corners on the floor should come out one square apart
-    # (on the board's own plane, so the check uses the height above the board).
+    # Check: neighbouring corners should come out one square apart (measured on the
+    # board's own plane, i.e. from the camera's height above that board).
     calibration = {"lens": lens, "ground": ground}
-    board_plane = {"lens": lens, "ground": dict(ground, homography=np.stack(
-        [-(h - board_raise_in) * forward + cam_x_in * n, -(h - board_raise_in) * left + cam_y_in * n, n]).tolist())}
     errors = []
-    for (corners, _), ((cols, rows), sq) in zip(views, boards):
-        g = image_to_ground(corners, board_plane).reshape(rows, cols, 2)
+    for (corners, _, _), ((cols, rows), sq), raise_in in zip(views, boards, raises):
+        hb = h - raise_in
+        plane = {"lens": lens, "ground": dict(ground, homography=np.stack(
+            [-hb * forward + cam_x_in * n, -hb * left + cam_y_in * n, n]).tolist())}
+        g = image_to_ground(corners, plane).reshape(rows, cols, 2)
         steps = np.concatenate([np.linalg.norm(np.diff(g, axis=0), axis=2).ravel(),
                                 np.linalg.norm(np.diff(g, axis=1), axis=2).ravel()])
         errors.extend(np.abs(steps - sq / MM_PER_IN))

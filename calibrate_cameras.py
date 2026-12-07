@@ -35,6 +35,8 @@ picture - near, far, left, right, turned. Each camera needs ~8+ photos where it
 found the board. Type f to fit, q to quit. The only measurement is once, where
 each lens sits relative to the front bumper (--front-x, --usb-x; inches ahead of
 the bumper, negative = behind): front -5.3 (13.5 cm behind) and usb +1.0 (25 mm ahead) by default.
+If the board is taped on something above the floor, say how high: floor --raise-cm 4.
+It is saved in each photo's name (…_r4cm.png), so raised and floor photos mix.
 
 The lens step is optional: without it, `ground` estimates each lens from the floor
 photos (use more placements, spread across the picture, for that).
@@ -47,6 +49,7 @@ import argparse
 import csv
 from datetime import datetime
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -312,37 +315,41 @@ def run_ground():
 
 # ------------------------------------------------------------------ floor (no measuring)
 
-def floor_from_saved(name, cam_x=None, raise_cm=None):
+FLOOR_FILE = r"_{name}(_big)?(?:_r([0-9.]+)cm)?\.png$"
+
+
+def floor_from_saved(name, cam_x=None):
     import cv2
     folder = cc.ROOT / "floor"
     corner_sets, size = [], None
     # The board is named in the file (…_<camera>_big.png for the big one), never
     # guessed: the big board's 4 x 3 corners also fit inside the standard board,
     # and one missed standard detection was once read as a (wrong) big board.
-    files = [(p, "standard") for p in folder.glob(f"*_{name}.png")]
-    files += [(p, "big") for p in folder.glob(f"*_{name}_big.png")]
-    for path, board in sorted(files):
+    # …_r4cm.png = the board was taped on something 4 cm above the floor.
+    files = []
+    for path in folder.glob(f"*_{name}*.png"):
+        match = re.search(FLOOR_FILE.format(name=name), path.name)
+        if match:
+            files.append((path, "big" if match.group(1) else "standard",
+                          float(match.group(2) or 0) / 2.54))
+    raised = 0
+    for path, board, raise_in in sorted(files):
         frame = cv2.imread(str(path))
         corners = cc.find_board(frame, cc.BOARDS[board][0])
         if corners is not None:
-            corner_sets.append((corners, board))
+            corner_sets.append((corners, board, raise_in))
+            raised += raise_in > 0
             size = (frame.shape[1], frame.shape[0])
     if len(corner_sets) < 5:
         print(f"{name}: only {len(corner_sets)} floor photos with the board found; need 8+.")
         return None
     if cam_x is None:
         cam_x = (cc.load(name) or {}).get("ground", {}).get("cam_x_in", CAM_X_DEFAULT[name])
-    if raise_cm is None:
-        raise_in = (cc.load(name) or {}).get("ground", {}).get("board_raise_in", 0.0)
-    else:
-        raise_in = raise_cm / 2.54
-    calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name],
-                                       board_raise_in=raise_in)
+    calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name])
     cc.save(name, calibration)
     g = calibration["ground"]
-    print(f"{name}: {len(corner_sets)} photos. Camera {g['height_in']:.1f} in above the floor, tilted "
-          f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper"
-          + (f"; board was {raise_in * 2.54:g} cm up." if raise_in else "."))
+    print(f"{name}: {len(corner_sets)} photos ({raised} with the board raised). Camera {g['height_in']:.1f} in above the floor, tilted "
+          f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper.")
     print(f"   check: board squares come out their real size +- "
           f"{g['square_error_in_median']:.02f} in (worst {g['square_error_in_max']:.02f}); lens fit "
           f"{calibration['lens']['rms_px']:.2f} px. Good: worst under 0.1 in, fit under 1 px.")
@@ -351,7 +358,7 @@ def floor_from_saved(name, cam_x=None, raise_cm=None):
     return calibration
 
 
-def run_floor(cam_x, board="standard", raise_cm=None):
+def run_floor(cam_x, board="standard", raise_cm=0.0):
     import cv2
     opened = open_camera_pair()
     if not opened:
@@ -366,7 +373,7 @@ def run_floor(cam_x, board="standard", raise_cm=None):
                 break
             if text == "f":
                 for name in opened:
-                    floor_from_saved(name, cam_x[name], raise_cm)
+                    floor_from_saved(name, cam_x[name])
                 continue
             stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
             for name, (camera, convert) in opened.items():
@@ -378,7 +385,7 @@ def run_floor(cam_x, board="standard", raise_cm=None):
                     cv2.imwrite(str(folder / "missed" / f"{stamp}_{name}.png"), frame)
                     print(f"  {name}: board not found (photo kept in floor/missed)")
                     continue
-                suffix = "" if board == "standard" else f"_{board}"
+                suffix = ("" if board == "standard" else f"_{board}") + (f"_r{raise_cm:g}cm" if raise_cm else "")
                 cv2.imwrite(str(folder / f"{stamp}_{name}{suffix}.png"), frame)
                 found[name].append(corners)
                 print(f"  {name}: {board} board", end="")
@@ -439,9 +446,9 @@ def main(argv=None):
                        help="front lens position, inches ahead of the bumper (default -5.3)")
         p.add_argument("--usb-x", type=float, default=None,
                        help="near (usb) lens position, inches ahead of the bumper (default 1.0)")
-        p.add_argument("--raise-cm", type=float, default=None,
-                       help="board surface height above the floor in cm, e.g. 4 if taped on a block "
-                            "(default: what the last fit used, else 0 = on the floor)")
+    floor.add_argument("--raise-cm", type=float, default=0.0,
+                       help="board surface height above the floor in cm, e.g. 4 if taped on a block; "
+                            "saved in each photo's name (…_r4cm.png), so floor photos can be mixed in")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
@@ -462,7 +469,7 @@ def main(argv=None):
     if args.step == "fit":
         for name in CAMERAS:
             if list((cc.ROOT / "floor").glob(f"*_{name}*.png")):
-                floor_from_saved(name, cam_x[name], args.raise_cm)
+                floor_from_saved(name, cam_x[name])
                 continue
             if (cc.ROOT / f"lens_{name}").exists():
                 lens_from_saved(name)
