@@ -9,6 +9,7 @@ Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
   python calibrate_cameras.py ground         # board flat on the floor, 5-6 distances
   python calibrate_cameras.py view           # bird's-eye picture from both cameras
   python calibrate_cameras.py check          # EVERY SESSION: robot on a straight road (see below)
+  python calibrate_cameras.py aim            # robot screen: re-aim a bumped camera by hand
 
 The boards: checkerboard.pdf, 9 x 6 squares of 25 mm, and checkerboard_big.pdf, 5 x 4
 squares of 45 mm for the front camera farther out (small squares are only a few
@@ -50,7 +51,13 @@ with no cross lines in the first ~3 ft. Each camera finds both road edges; small
 turns, tilts, height and sideways shifts are corrected and saved; a big change
 says to redo `floor`. Give the road width once (asphalt edge to edge, inches):
 check --road-width 11.5; it is remembered. --dry-run only reports.
-Saves camera_calibration/checks/check_<time>.png (edges found: red left, blue right).
+Saves camera_calibration/checks/check_<time>.png (edges found: red left, blue right),
+and each camera's photo as camera_calibration/aim/<camera>_reference.png.
+
+aim: same robot placement. The robot's screen shows one camera live with the
+target road lines and the last good check's photo faded over it, and says which
+way to turn/tilt the camera ("turn LEFT 2.1 deg"); green = within 1 deg. Buttons:
+Other cam, Ghost (on/off), Check+save (runs check on both cameras), Quit.
 
 Everything is saved under camera_calibration/ (photos + <camera>.json); push it
 and the fit can be rerun or checked anywhere with:  python calibrate_cameras.py fit
@@ -428,7 +435,7 @@ def road_width(given=None):
     return None
 
 
-def run_check(files=None, width_in=None, dry_run=False, force=False):
+def run_check(files=None, width_in=None, dry_run=False, force=False, frames=None):
     import cv2
     import road_alignment as ra
     width_in = road_width(width_in)
@@ -436,7 +443,9 @@ def run_check(files=None, width_in=None, dry_run=False, force=False):
              if (cc.load(n) or {}).get("ground", {}).get("method") == "floor"]
     if not names:
         raise SystemExit("No floor calibration yet: run  python calibrate_cameras.py floor  first.")
-    if files:
+    if frames is not None:
+        pass                                   # given by `aim` (cameras already open)
+    elif files:
         frames = dict(zip(names, (cv2.imread(f) for f in files)))
     else:
         opened = open_camera_pair(names)
@@ -481,6 +490,9 @@ def run_check(files=None, width_in=None, dry_run=False, force=False):
             cc.save(name, {"ground": fixed["ground"],
                            "last_check": dict(report, time=stamp.isoformat(timespec="seconds"),
                                               road_width_in_used=width_in)})
+            # The aim mode's ghost: what this camera sees when it is right.
+            (cc.ROOT / "aim").mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(cc.ROOT / "aim" / f"{name}_reference.png"), frame)
             print("   corrected and saved.")
     if tops:
         folder = cc.ROOT / "checks"
@@ -494,6 +506,96 @@ def run_check(files=None, width_in=None, dry_run=False, force=False):
         print(f"Saved {out}")
     print("Check OK." if ok else "Check needs attention (see above).")
     return 0 if ok else 1
+
+
+# ------------------------------------------------------------------ aim (re-aim a camera by hand)
+
+AIM_BUTTONS = [{"handle": "switch", "text": "Other cam"}, {"handle": "ghost", "text": "Ghost"},
+               {"handle": "check", "text": "Check+save", "bg_color": (20, 90, 20)},
+               {"handle": "quit", "text": "Quit", "bg_color": (120, 20, 20)}]
+
+
+def run_aim(windowed=False):
+    """Live picture on the robot's screen for lining a camera up by hand.
+
+    Robot centered on a straight road. Cyan lines: where the road edges belong;
+    yellow: the center line; grey: distances ahead. The last good check's photo is
+    faded over the live picture (Ghost toggles it). The bar on top says which way
+    to move the camera, from the road edges found twice a second (red/blue dots),
+    and turns green when within 1 degree. Then press Check+save to correct the
+    rest in software.
+    """
+    import cv2
+    import road_alignment as ra
+    from display import RobotDisplay
+    width_in = road_width() or 12.0
+    names = [n for n in ("usb", "front") if (cc.load(n) or {}).get("ground", {}).get("method") == "floor"]
+    if not names:
+        raise SystemExit("No floor calibration yet: run  python calibrate_cameras.py floor  first.")
+    opened = open_camera_pair(names)
+    names = [n for n in names if n in opened]
+    if not names:
+        return 1
+    display = RobotDisplay(fullscreen=not windowed, fps=30, size=(800, 480), bg_color=(0, 0, 0))
+    display.set_buttons(AIM_BUTTONS, position="bottom")
+
+    def prepare(name):
+        calibration = cc.load(name)
+        ref_path = cc.ROOT / "aim" / f"{name}_reference.png"
+        return {"calibration": calibration, "x_range": ra.X_RANGE[name],
+                "view": ra.edge_view(calibration, ra.X_RANGE[name]),
+                "lines": ra.target_lines(calibration, width_in, ra.X_RANGE[name]),
+                "reference": cv2.imread(str(ref_path)) if ref_path.exists() else None}
+
+    state = {n: prepare(n) for n in names}
+    current, ghost, last_measure = 0, True, 0.0
+    edges, advice = ((), ()), ("measuring...", False)
+    try:
+        while True:
+            name = names[current]
+            s = state[name]
+            try:
+                frame = snap(*opened[name])
+            except Exception as exc:            # a slow frame: try again next loop
+                print(f"{name}: no picture ({exc})")
+                frame = None
+            now = time.monotonic()
+            if frame is not None and now - last_measure > 0.5:
+                last_measure = now
+                left, right, _ = ra.road_edges(frame, s["calibration"], s["x_range"], view=s["view"])
+                _, report = ra.align_camera(s["calibration"], left, right, width_in)
+                edges, advice = (left, right), ra.aim_advice(report)
+            if frame is not None:
+                display.set_frame(ra.aim_frame(frame, s["lines"], s["reference"] if ghost else None, *edges))
+            text, ok = advice
+            display.set_status(f"{name.upper()}: {text}", position="top",
+                               bg_color=(20, 110, 20) if ok else (150, 80, 0), text_color=(255, 255, 255))
+            for event in display.poll_events():
+                if event == "quit":
+                    return 0
+                if event == "switch":
+                    current = (current + 1) % len(names)
+                    edges, advice, last_measure = ((), ()), ("measuring...", False), 0.0
+                elif event == "ghost":
+                    ghost = not ghost
+                elif event == "check":
+                    display.set_status("Checking both cameras...", position="top", bg_color=(0, 0, 0),
+                                       text_color=(255, 255, 255))
+                    frames = {}
+                    for n in names:
+                        try:
+                            frames[n] = snap(*opened[n])
+                        except Exception:
+                            frames[n] = None
+                    result = run_check(width_in=width_in, frames=frames)
+                    state = {n: prepare(n) for n in names}
+                    edges, last_measure = ((), ()), 0.0
+                    advice = ("check OK - saved" if result == 0 else "check: see terminal", result == 0)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        close_cameras(opened)
+        display.close()
 
 
 # ------------------------------------------------------------------ view
@@ -554,6 +656,8 @@ def main(argv=None):
     check.add_argument("--dry-run", action="store_true", help="report only, change nothing")
     check.add_argument("--force", action="store_true", help="save even a big change")
     check.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
+    aim = sub.add_parser("aim", help="robot screen: line a camera up by hand (robot on a straight road)")
+    aim.add_argument("--windowed", action="store_true", help="window instead of full screen")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
@@ -567,6 +671,8 @@ def main(argv=None):
         return run_lens(args.camera)
     if args.step == "ground":
         return run_ground()
+    if args.step == "aim":
+        return run_aim(args.windowed)
     if args.step == "check":
         return run_check(args.files or None, args.road_width, args.dry_run, args.force)
     cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}

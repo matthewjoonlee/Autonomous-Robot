@@ -145,5 +145,104 @@ class CheckToolTest(unittest.TestCase):
         self.assertNotIn("last_check", cc.load("usb"))
 
 
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class AimTest(unittest.TestCase):
+    def advice_for(self, **move):
+        stored = true_calibration(12.3, 56.0, 1.0)
+        actual = {"lens": stored["lens"], "ground": ra.adjusted(stored["ground"], **move)}
+        left, right, _ = ra.road_edges(render_road(actual, 12.0), stored, ra.X_RANGE["usb"])
+        return ra.aim_advice(ra.align_camera(stored, left, right, 12.0)[1])
+
+    def test_advice_says_which_way(self):
+        # Camera now points right of its calibrated aim (scene shifts left): turn it LEFT.
+        text, ok = self.advice_for(yaw_deg=3.0)
+        self.assertIn("turn LEFT", text)
+        self.assertFalse(ok)
+        text, ok = self.advice_for(yaw_deg=-2.0)
+        self.assertIn("turn RIGHT", text)
+        # Camera now points lower: tilt it UP.
+        text, _ = self.advice_for(tilt_deg=2.0)
+        self.assertIn("tilt UP", text)
+        text, ok = self.advice_for(yaw_deg=0.3)
+        self.assertTrue(ok)
+        self.assertIn("LINED UP", text)
+
+    def test_overlay_draws(self):
+        cal = true_calibration(12.3, 56.0, 1.0)
+        frame = render_road(cal, 12.0)
+        lines = ra.target_lines(cal, 12.0, ra.X_RANGE["usb"])
+        self.assertEqual([k for _, k in lines][:3], ["edge", "edge", "center"])
+        out = ra.aim_frame(frame, lines, reference=frame, left_px=[(10, 10)], right_px=[(20, 20)])
+        self.assertEqual(out.shape, frame.shape)
+        self.assertFalse(np.array_equal(out, frame))
+        # The target edge lines lie on the road's real edges in a camera that hasn't moved.
+        edge = lines[0][0][~np.isnan(lines[0][0][:, 0])]
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 2]
+        x, y = np.round(edge[len(edge) // 2]).astype(int)
+        self.assertGreater(int(hsv[y, x + 4]) - int(hsv[y, x - 4]), 0) if x > 320 else \
+            self.assertGreater(int(hsv[y, x - 4]) - int(hsv[y, x + 4]), 0)
+
+
+@unittest.skipIf(cv2 is None, "needs OpenCV")
+class AimToolTest(unittest.TestCase):
+    """calibrate_cameras.py aim with fake cameras and a fake robot screen."""
+
+    def setUp(self):
+        import sys
+        import tempfile
+        import types
+        from pathlib import Path
+        import calibrate_cameras as tool
+        self.tool, self.saved = tool, (cc.ROOT, tool.open_camera_pair, tool.snap, tool.close_cameras)
+        self.tmp = cc.ROOT = Path(tempfile.mkdtemp())
+        truth = true_calibration(12.3, 56.0, 1.0)
+        cc.save("usb", {"lens": truth["lens"], "ground": ra.adjusted(truth["ground"], yaw_deg=2.5)})
+        frame = render_road(truth, 12.0)
+        tool.open_camera_pair = lambda names: {n: (None, None) for n in names}
+        tool.snap = lambda camera, convert: frame
+        tool.close_cameras = lambda opened: None
+        test = self
+
+        class FakeDisplay:
+            def __init__(self, **kw):
+                self.calls, self.status = 0, []
+
+            def set_buttons(self, *a, **k):
+                pass
+
+            def set_frame(self, frame):
+                test.shown = frame
+
+            def set_status(self, text, **k):
+                self.status.append(text)
+                test.status = self.status
+
+            def poll_events(self):
+                self.calls += 1
+                return {3: ["check"], 6: ["quit"]}.get(self.calls, [])
+
+            def close(self):
+                pass
+
+        self.saved_display = sys.modules.get("display")
+        sys.modules["display"] = types.SimpleNamespace(RobotDisplay=FakeDisplay)
+
+    def tearDown(self):
+        import sys
+        cc.ROOT, self.tool.open_camera_pair, self.tool.snap, self.tool.close_cameras = self.saved
+        if self.saved_display is None:
+            sys.modules.pop("display", None)
+        else:
+            sys.modules["display"] = self.saved_display
+
+    def test_aim_then_check(self):
+        self.tool.road_width(12.0)
+        self.assertEqual(self.tool.run_aim(windowed=True), 0)
+        self.assertTrue(any(s.startswith("USB: turn RIGHT") for s in self.status))      # before Check+save
+        self.assertTrue(any("LINED UP" in s for s in self.status))  # after it
+        self.assertTrue((self.tmp / "aim" / "usb_reference.png").exists())
+        self.assertLess(abs(cc.load("usb")["last_check"]["yaw_deg"] + 2.5), 0.4)
+
+
 if __name__ == "__main__":
     unittest.main()

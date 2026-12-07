@@ -70,7 +70,7 @@ def adjusted(ground, yaw_deg=0.0, tilt_deg=0.0, height_in=None, cam_y_in=None):
 
 # ------------------------------------------------------------------ road edges
 
-def road_edges(frame, calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_IN):
+def road_edges(frame, calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_IN, view=None):
     """Pixels on the road's left and right edges (image coordinates) and the top view.
 
     The road is everything in view that isn't grass green (yellow dashes count as
@@ -79,7 +79,8 @@ def road_edges(frame, calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_I
     camera's view ends).
     """
     import cv2
-    view = cc.BirdEye([calibration], x_range=x_range, y_range=(-y_half, y_half), px_per_in=px_per_in)
+    if view is None:            # pass one in to reuse it (building it is the slow part)
+        view = edge_view(calibration, x_range, y_half, px_per_in)
     top = view.render([frame], grid_in=0)
     valid = view.owner == 0
     # The road is the DARK part. Hue can't tell grass from yellow paint (Dec 4 usb
@@ -122,6 +123,10 @@ def road_edges(frame, calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_I
                          if pts else np.zeros((0, 2)))
     left_px, right_px = to_px(left), to_px(right)
     return (left_px[~np.isnan(left_px[:, 0])], right_px[~np.isnan(right_px[:, 0])], top)
+
+
+def edge_view(calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_IN):
+    return cc.BirdEye([calibration], x_range=x_range, y_range=(-y_half, y_half), px_per_in=px_per_in)
 
 
 # ------------------------------------------------------------------ alignment
@@ -247,4 +252,69 @@ def draw_edges(top, calibration, left_px, right_px, x_range, y_half=Y_HALF_IN, p
                 cv2.circle(out, (col, row), 1, color, -1)
     middle = int(round(y_half * px_per_in))
     cv2.line(out, (middle, 0), (middle, out.shape[0] - 1), (255, 255, 255), 1)
+    return out
+
+
+# ------------------------------------------------------------------ aim (re-aim by hand)
+
+AIM_OK_DEG = 1.0     # within this the camera is "lined up"; check fixes the rest
+
+
+def aim_advice(report):
+    """(text, ok): which way to move the camera by hand, from an align report.
+
+    report yaw > 0: the camera points to the robot's RIGHT of where it was
+    calibrated, so turn it LEFT; tilt > 0: it points LOWER, so tilt it UP.
+    """
+    if report is None or "error" in report:
+        return (report or {}).get("error", "no road edges") + " - robot straight on a straight road?", False
+    yaw, tilt = report["yaw_deg"], report["tilt_deg"]
+    parts = []
+    if abs(yaw) >= AIM_OK_DEG:
+        parts.append(f"turn {'LEFT' if yaw > 0 else 'RIGHT'} {abs(yaw):.1f} deg")
+    if abs(tilt) >= AIM_OK_DEG and report["edges"] == "both":
+        parts.append(f"tilt {'UP' if tilt > 0 else 'DOWN'} {abs(tilt):.1f} deg")
+    if parts:
+        return ", ".join(parts), False
+    return f"LINED UP (turn {yaw:+.1f}, tilt {tilt:+.1f} deg)", True
+
+
+def target_lines(calibration, road_width_in, x_range, ticks_in=(6, 12, 18, 24, 30, 36)):
+    """Image polylines where a centered straight road should appear:
+    [(points N x 2, kind)] with kind 'edge', 'center' or 'tick' (+ inches label)."""
+    xs = np.linspace(x_range[0], x_range[1], 60)
+    lines = []
+    for y, kind in ((road_width_in / 2, "edge"), (-road_width_in / 2, "edge"), (0.0, "center")):
+        lines.append((cc.ground_to_image(np.stack([xs, np.full_like(xs, y)], 1), calibration), kind))
+    for x in ticks_in:
+        if x_range[0] <= x <= x_range[1]:
+            ys = np.linspace(-road_width_in / 2 - 2, road_width_in / 2 + 2, 20)
+            lines.append((cc.ground_to_image(np.stack([np.full_like(ys, x), ys], 1), calibration), f"{x:g} in"))
+    return lines
+
+
+def aim_frame(frame, lines, reference=None, left_px=(), right_px=(), ghost=0.4):
+    """The live picture with the reference photo faded over it, the target lines
+    (cyan edges, yellow center, grey distance ticks) and the edges found now
+    (red left, blue right)."""
+    import cv2
+    out = frame.copy()
+    if reference is not None and reference.shape == frame.shape and ghost > 0:
+        out = cv2.addWeighted(out, 1 - ghost, reference, ghost, 0)
+    for points, kind in lines:
+        color = {"edge": (255, 255, 0), "center": (0, 255, 255)}.get(kind, (170, 170, 170))
+        ok = ~np.isnan(points[:, 0])
+        # Draw each unbroken visible stretch.
+        runs = np.split(np.arange(len(points)), np.flatnonzero(np.diff(ok.astype(int)) != 0) + 1)
+        for run in runs:
+            if len(run) > 1 and ok[run[0]]:
+                pts = np.round(points[run]).astype(np.int32).reshape(-1, 1, 2)
+                cv2.polylines(out, [pts], False, color, 2 if kind in ("edge", "center") else 1)
+        if kind not in ("edge", "center") and ok.any():
+            x, y = np.round(points[ok][-1]).astype(int)
+            cv2.putText(out, kind, (min(x + 4, out.shape[1] - 40), y), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                        (220, 220, 220), 1)
+    for pts, color in ((left_px, (0, 0, 255)), (right_px, (255, 0, 0))):
+        for x, y in np.round(np.asarray(pts, np.float64).reshape(-1, 2)).astype(int):
+            cv2.circle(out, (x, y), 2, color, -1)
     return out
