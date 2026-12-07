@@ -312,7 +312,7 @@ def run_ground():
 
 # ------------------------------------------------------------------ floor (no measuring)
 
-def floor_from_saved(name, cam_x=None):
+def floor_from_saved(name, cam_x=None, raise_cm=None):
     import cv2
     folder = cc.ROOT / "floor"
     corner_sets, size = [], None
@@ -332,11 +332,17 @@ def floor_from_saved(name, cam_x=None):
         return None
     if cam_x is None:
         cam_x = (cc.load(name) or {}).get("ground", {}).get("cam_x_in", CAM_X_DEFAULT[name])
-    calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name])
+    if raise_cm is None:
+        raise_in = (cc.load(name) or {}).get("ground", {}).get("board_raise_in", 0.0)
+    else:
+        raise_in = raise_cm / 2.54
+    calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name],
+                                       board_raise_in=raise_in)
     cc.save(name, calibration)
     g = calibration["ground"]
     print(f"{name}: {len(corner_sets)} photos. Camera {g['height_in']:.1f} in above the floor, tilted "
-          f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper.")
+          f"{g['tilt_deg']:.0f} deg down, roll {g['roll_deg']:+.1f} deg; lens {cam_x:+.1f} in from the bumper"
+          + (f"; board was {raise_in * 2.54:g} cm up." if raise_in else "."))
     print(f"   check: board squares come out their real size +- "
           f"{g['square_error_in_median']:.02f} in (worst {g['square_error_in_max']:.02f}); lens fit "
           f"{calibration['lens']['rms_px']:.2f} px. Good: worst under 0.1 in, fit under 1 px.")
@@ -345,7 +351,7 @@ def floor_from_saved(name, cam_x=None):
     return calibration
 
 
-def run_floor(cam_x, board="standard"):
+def run_floor(cam_x, board="standard", raise_cm=None):
     import cv2
     opened = open_camera_pair()
     if not opened:
@@ -360,7 +366,7 @@ def run_floor(cam_x, board="standard"):
                 break
             if text == "f":
                 for name in opened:
-                    floor_from_saved(name, cam_x[name])
+                    floor_from_saved(name, cam_x[name], raise_cm)
                 continue
             stamp = f"{datetime.now():%Y%m%d_%H%M%S}"
             for name, (camera, convert) in opened.items():
@@ -433,6 +439,9 @@ def main(argv=None):
                        help="front lens position, inches ahead of the bumper (default -5.3)")
         p.add_argument("--usb-x", type=float, default=None,
                        help="near (usb) lens position, inches ahead of the bumper (default 1.0)")
+        p.add_argument("--raise-cm", type=float, default=None,
+                       help="board surface height above the floor in cm, e.g. 4 if taped on a block "
+                            "(default: what the last fit used, else 0 = on the floor)")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
@@ -448,11 +457,12 @@ def main(argv=None):
         return run_ground()
     cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}
     if args.step == "floor":
-        return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()}, args.board)
+        return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()}, args.board,
+                         args.raise_cm)
     if args.step == "fit":
         for name in CAMERAS:
             if list((cc.ROOT / "floor").glob(f"*_{name}*.png")):
-                floor_from_saved(name, cam_x[name])
+                floor_from_saved(name, cam_x[name], args.raise_cm)
                 continue
             if (cc.ROOT / f"lens_{name}").exists():
                 lens_from_saved(name)

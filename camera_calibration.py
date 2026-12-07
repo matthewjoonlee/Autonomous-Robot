@@ -157,7 +157,7 @@ def lens_from_ground(image_points, ground_in, size, hfov_deg=90.0):
 
 
 def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90.0,
-                      pattern=PATTERN, square_mm=SQUARE_MM):
+                      pattern=PATTERN, square_mm=SQUARE_MM, board_raise_in=0.0):
     """Lens AND ground from photos of the board lying flat ANYWHERE on the floor.
 
     Nothing is measured: every photo shows the same floor plane from the same fixed
@@ -166,6 +166,10 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     the robot: `cam_x_in` (lens ahead of the bumper, inches; negative = behind)
     and `cam_y_in` (left of the centerline). The camera is taken to face straight
     ahead (yaw 0).
+
+    `board_raise_in`: how far the board's surface sat above the floor (e.g. taped
+    on a 4 cm block). The board poses measure the camera's height above the BOARD,
+    so this is added to get the height above the floor the robot drives on.
 
     Robot x is the camera's viewing direction projected on the floor.
     """
@@ -206,7 +210,7 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
         heights.append(-(n @ t) / MM_PER_IN)
     n = np.mean(normals, axis=0)
     n /= np.linalg.norm(n)
-    h = float(np.median(heights))
+    h = float(np.median(heights)) + board_raise_in
     forward = np.array([0.0, 0.0, 1.0]) - n[2] * n
     forward /= np.linalg.norm(forward)
     left = np.cross(n, forward)
@@ -216,13 +220,17 @@ def floor_calibration(corner_sets, size, cam_x_in=0.0, cam_y_in=0.0, hfov_deg=90
     ground = {"homography": H.tolist(), "front_sign": -1.0, "method": "floor",
               "height_in": h, "tilt_deg": float(np.degrees(np.arcsin(-n[2]))),
               "roll_deg": float(np.degrees(np.arcsin(n[0]))), "cam_x_in": cam_x_in,
-              "cam_y_in": cam_y_in, "height_spread_in": float(np.ptp(heights)),
+              "cam_y_in": cam_y_in, "board_raise_in": board_raise_in,
+              "height_spread_in": float(np.ptp(heights)),
               "normal_spread_deg": float(spread.max())}
-    # Check: neighbouring corners on the floor should come out one square apart.
+    # Check: neighbouring corners on the floor should come out one square apart
+    # (on the board's own plane, so the check uses the height above the board).
     calibration = {"lens": lens, "ground": ground}
+    board_plane = {"lens": lens, "ground": dict(ground, homography=np.stack(
+        [-(h - board_raise_in) * forward + cam_x_in * n, -(h - board_raise_in) * left + cam_y_in * n, n]).tolist())}
     errors = []
     for (corners, _), ((cols, rows), sq) in zip(views, boards):
-        g = image_to_ground(corners, calibration).reshape(rows, cols, 2)
+        g = image_to_ground(corners, board_plane).reshape(rows, cols, 2)
         steps = np.concatenate([np.linalg.norm(np.diff(g, axis=0), axis=2).ravel(),
                                 np.linalg.norm(np.diff(g, axis=1), axis=2).ravel()])
         errors.extend(np.abs(steps - sq / MM_PER_IN))
