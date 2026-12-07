@@ -35,8 +35,9 @@ picture - near, far, left, right, turned. Each camera needs ~8+ photos where it
 found the board. Type f to fit, q to quit. The only measurement is once, where
 each lens sits relative to the front bumper (--front-x, --usb-x; inches ahead of
 the bumper, negative = behind): front -5.3 (13.5 cm behind) and usb +1.0 (25 mm ahead) by default.
-If the board is taped on something above the floor, say how high: floor --raise-cm 4.
-It is saved in each photo's name (…_r4cm.png), so raised and floor photos mix.
+The board is taped on 4 cm foam board (since Dec 7), so floor photos count it as
+4 cm above the floor by default; flat on the floor: floor --raise-cm 0. It is saved
+in each photo's name (…_r4cm.png), so raised and floor photos mix.
 
 The lens step is optional: without it, `ground` estimates each lens from the floor
 photos (use more placements, spread across the picture, for that).
@@ -58,6 +59,7 @@ import numpy as np
 import camera_calibration as cc
 
 CAMERAS = ("front", "usb")
+BOARD_RAISE_CM = 4.0   # printed board taped on 4 cm foam board (Dec 7)
 CAM_X_DEFAULT = {"front": -5.3, "usb": 1.0}   # lens ahead of the bumper, inches (usb: 25 mm ahead, Dec 4)
 GROUND_CSV = cc.ROOT / "ground" / "placements.csv"
 SQUARE_IN = cc.SQUARE_MM / cc.MM_PER_IN
@@ -446,9 +448,10 @@ def main(argv=None):
                        help="front lens position, inches ahead of the bumper (default -5.3)")
         p.add_argument("--usb-x", type=float, default=None,
                        help="near (usb) lens position, inches ahead of the bumper (default 1.0)")
-    floor.add_argument("--raise-cm", type=float, default=0.0,
-                       help="board surface height above the floor in cm, e.g. 4 if taped on a block; "
-                            "saved in each photo's name (…_r4cm.png), so floor photos can be mixed in")
+    floor.add_argument("--raise-cm", type=float, default=BOARD_RAISE_CM,
+                       help=f"board surface height above the floor in cm (default {BOARD_RAISE_CM:g}: "
+                            "the board is on 4 cm foam board; 0 = flat on the floor); saved in each "
+                            "photo's name (…_r4cm.png), so photos at different heights mix")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
