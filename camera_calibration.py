@@ -58,10 +58,10 @@ def find_board(frame, pattern=PATTERN, max_width=2000):
     for scale in (1, 2, 3):
         if scale > 1 and width * scale > max_width:
             break
-        for source in (gray, boosted):
+        for source, detect in ((gray, _find_sector), (boosted, _find_sector), (gray, _find_classic)):
             image = source if scale == 1 else cv2.resize(source, None, fx=scale, fy=scale,
                                                          interpolation=cv2.INTER_CUBIC)
-            corners = _find_sector(image, pattern)
+            corners = detect(image, pattern)
             if corners is None:
                 continue
             # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
@@ -110,6 +110,20 @@ def is_checkerboard(gray, corners, pattern, min_contrast=40.0, max_residual=0.35
     right = np.where(parity == 0, values > threshold, values < threshold) if light else \
         np.where(parity == 0, values < threshold, values > threshold)
     return right.mean() >= 0.95
+
+
+def _find_classic(gray, pattern):
+    """The classic detector. Dec 7: it found the foam-mounted big board (white margin,
+    black tape frame) in every front photo where findChessboardCornersSB returned
+    only wrong grids. FAST_CHECK keeps it quick when no board is in view."""
+    import cv2
+    flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
+    found, corners = cv2.findChessboardCorners(gray, pattern, flags=flags)
+    if not found:
+        return None
+    corners = cv2.cornerSubPix(gray, corners, (3, 3), (-1, -1),
+                               (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.01))
+    return corners.reshape(-1, 2).astype(np.float32)
 
 
 def _find_sector(gray, pattern):
