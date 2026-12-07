@@ -456,7 +456,7 @@ def main(argv=None):
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
     if args.step == "board":
-        _, square, squares = cc.BOARDS["big"]
+        squares, square = cc.BOARDS["big"][2], 45.0    # print at 100%; see cc.BIG_SQUARE_MM
         for path in (write_board_pdf(Path("checkerboard.pdf")),
                      write_board_pdf(Path("checkerboard_big.pdf"), squares, square)):
             print(f"Wrote {path}: print at 100% (actual size), landscape.")

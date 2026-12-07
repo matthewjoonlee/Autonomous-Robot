@@ -27,7 +27,10 @@ PATTERN = (8, 5)          # inner corners (9 x 6 squares)
 SQUARE_MM = 25.0
 # Printable boards: name -> (inner corners, square mm, squares). The big one is for
 # the front camera farther out, where 25 mm squares are only a few pixels tall.
-BOARDS = {"standard": (PATTERN, SQUARE_MM, (9, 6)), "big": ((4, 3), 45.0, (5, 4))}
+# Square sizes are AS PRINTED: the big board came out at 96% (its 100 mm check line
+# measured 96 mm, a square 4.35 cm; Dec 7), so 45 mm squares are really 43.2 mm.
+BIG_SQUARE_MM = 45.0 * 0.96
+BOARDS = {"standard": (PATTERN, SQUARE_MM, (9, 6)), "big": ((4, 3), BIG_SQUARE_MM, (5, 4))}
 MM_PER_IN = 25.4
 
 
