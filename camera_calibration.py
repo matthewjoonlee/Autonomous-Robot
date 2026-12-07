@@ -24,12 +24,13 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent / "camera_calibration"
 PATTERN = (8, 5)          # inner corners (9 x 6 squares)
-SQUARE_MM = 25.0
+# Square sizes are AS PRINTED. Both boards came out at 96% (their 100 mm check lines
+# measured 96 mm; squares 24-24.5 mm and 4.35 cm; Dec 7). Reprinted at actual size: 1.0.
+PRINT_SCALE = 0.96
+SQUARE_MM = 25.0 * PRINT_SCALE
 # Printable boards: name -> (inner corners, square mm, squares). The big one is for
 # the front camera farther out, where 25 mm squares are only a few pixels tall.
-# Square sizes are AS PRINTED: the big board came out at 96% (its 100 mm check line
-# measured 96 mm, a square 4.35 cm; Dec 7), so 45 mm squares are really 43.2 mm.
-BIG_SQUARE_MM = 45.0 * 0.96
+BIG_SQUARE_MM = 45.0 * PRINT_SCALE
 BOARDS = {"standard": (PATTERN, SQUARE_MM, (9, 6)), "big": ((4, 3), BIG_SQUARE_MM, (5, 4))}
 MM_PER_IN = 25.4
 

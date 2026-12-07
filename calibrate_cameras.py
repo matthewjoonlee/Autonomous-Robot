@@ -68,7 +68,7 @@ HFOV_GUESS = {"front": 102.0, "usb": 70.0}   # starting guesses; the fit refines
 
 # ------------------------------------------------------------------ checkerboard PDF
 
-def write_board_pdf(path, squares=(9, 6), square_mm=cc.SQUARE_MM):
+def write_board_pdf(path, squares=(9, 6), square_mm=25.0):
     """Vector PDF of the board on a landscape Letter page, actual size."""
     pt = 72 / 25.4
     page_w, page_h = 11 * 72, 8.5 * 72
@@ -456,7 +456,7 @@ def main(argv=None):
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
     if args.step == "board":
-        squares, square = cc.BOARDS["big"][2], 45.0    # print at 100%; see cc.BIG_SQUARE_MM
+        squares, square = cc.BOARDS["big"][2], 45.0    # print at 100%; see cc.PRINT_SCALE
         for path in (write_board_pdf(Path("checkerboard.pdf")),
                      write_board_pdf(Path("checkerboard_big.pdf"), squares, square)):
             print(f"Wrote {path}: print at 100% (actual size), landscape.")
