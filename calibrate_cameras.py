@@ -11,8 +11,9 @@ Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
 
 The boards: checkerboard.pdf, 9 x 6 squares of 25 mm, and checkerboard_big.pdf, 5 x 4
 squares of 45 mm for the front camera farther out (small squares are only a few
-pixels there). Glue FLAT on stiff card or foam board, keep the white margin, check
-the square size with a ruler. Say which board is down: floor --board big. Both
+pixels there). Glue FLAT on stiff card or foam board, keep a WHITE margin at least
+one square wide all around (no black tape near the squares: the detector takes it
+for squares), check the square size with a ruler. Say which board is down: floor --board big. Both
 kinds of photos are used together by the fit.
 
 lens: hold the board in front of the camera at ~20 different places and angles -

@@ -357,3 +357,22 @@ class BigBoardTest(unittest.TestCase):
         corners = cc.find_board(cv2.cvtColor(board, cv2.COLOR_GRAY2BGR), cc.BOARDS["big"][0])
         self.assertEqual(len(corners), 12)
         self.assertIsNone(cc.find_board(cv2.cvtColor(board, cv2.COLOR_GRAY2BGR)))
+
+    def test_only_real_checkerboards_pass(self):
+        px = 40
+        cols_sq, rows_sq = cc.BOARDS["big"][2]
+        pattern = cc.BOARDS["big"][0]
+        board = np.full(((rows_sq + 2) * px, (cols_sq + 2) * px), 255, np.uint8)
+        for r in range(rows_sq):
+            for c in range(cols_sq):
+                if (r + c) % 2 == 0:
+                    board[(r + 1) * px:(r + 2) * px, (c + 1) * px:(c + 2) * px] = 0
+        corners = cc.find_board(cv2.cvtColor(board, cv2.COLOR_GRAY2BGR), pattern)
+        self.assertTrue(cc.is_checkerboard(board, corners, pattern))
+        # Dec 7: grid shifted one row onto black tape along the board's edge.
+        taped = board.copy()
+        taped[(rows_sq + 1) * px:(rows_sq + 2) * px, :] = 0
+        self.assertFalse(cc.is_checkerboard(taped, corners + [0, px], pattern))
+        # Dec 7: "board" found in plain wood grain.
+        wood = np.tile(np.linspace(150, 200, board.shape[1]).astype(np.uint8), (board.shape[0], 1))
+        self.assertFalse(cc.is_checkerboard(wood, corners, pattern))

@@ -62,10 +62,54 @@ def find_board(frame, pattern=PATTERN, max_width=2000):
             image = source if scale == 1 else cv2.resize(source, None, fx=scale, fy=scale,
                                                          interpolation=cv2.INTER_CUBIC)
             corners = _find_sector(image, pattern)
-            if corners is not None:
-                # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
-                return ((corners + 0.5) / scale - 0.5).astype(np.float32)
+            if corners is None:
+                continue
+            # Pixel centres: (x + 0.5) * scale - 0.5 in the enlarged picture.
+            corners = ((corners + 0.5) / scale - 0.5).astype(np.float32)
+            if is_checkerboard(gray, corners, pattern):
+                return corners
     return None
+
+
+def is_checkerboard(gray, corners, pattern, min_contrast=40.0, max_residual=0.35):
+    """True if the found corners really sit on a checkerboard.
+
+    Dec 7: the detector "found" boards in wood grain with no board in view, and
+    shifted the grid one row onto black tape along the board's edge. A real board
+    is a flat grid (corners on one perspective grid, within `max_residual` of a
+    square) whose squares, including the outer ring, alternate dark/light with
+    clear contrast. Dec 4 good photos: alternation 100%, contrast >= 126, residual
+    <= 0.18; the false ones: alternation <= 85% or contrast <= 32.
+    """
+    import cv2
+    cols, rows = pattern
+    pts = np.asarray(corners, np.float32).reshape(-1, 2)
+    grid = np.mgrid[0:cols, 0:rows].T.reshape(-1, 2).astype(np.float32)
+    H, _ = cv2.findHomography(grid, pts, 0)
+    if H is None:
+        return False
+    back = cv2.perspectiveTransform(grid.reshape(-1, 1, 2), H).reshape(-1, 2)
+    step = np.median(np.linalg.norm(np.diff(pts.reshape(rows, cols, 2), axis=1), axis=2))
+    if step < 1 or np.max(np.linalg.norm(back - pts, axis=1)) > max_residual * step:
+        return False
+    offsets = np.array([[0, 0], [.2, .2], [-.2, .2], [.2, -.2], [-.2, -.2]], np.float32)
+    values, parity = [], []
+    for r in range(-1, rows):
+        for c in range(-1, cols):
+            p = cv2.perspectiveTransform((offsets + [c + .5, r + .5]).reshape(-1, 1, 2), H).reshape(-1, 2)
+            x = np.clip(np.round(p[:, 0]).astype(int), 0, gray.shape[1] - 1)
+            y = np.clip(np.round(p[:, 1]).astype(int), 0, gray.shape[0] - 1)
+            values.append(np.median(gray[y, x].astype(float)))
+            parity.append((c + r) % 2)
+    values, parity = np.array(values), np.array(parity)
+    light = values[parity == 0].mean() > values[parity == 1].mean()
+    a, b = values[parity == 0].mean(), values[parity == 1].mean()
+    if abs(a - b) < min_contrast:
+        return False
+    threshold = (a + b) / 2
+    right = np.where(parity == 0, values > threshold, values < threshold) if light else \
+        np.where(parity == 0, values < threshold, values > threshold)
+    return right.mean() >= 0.95
 
 
 def _find_sector(gray, pattern):
