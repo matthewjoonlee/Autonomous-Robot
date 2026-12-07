@@ -8,6 +8,7 @@ Stop quiz3_app first (only one program can use a camera). Steps, on the Pi:
   python calibrate_cameras.py lens usb
   python calibrate_cameras.py ground         # board flat on the floor, 5-6 distances
   python calibrate_cameras.py view           # bird's-eye picture from both cameras
+  python calibrate_cameras.py check          # EVERY SESSION: robot on a straight road (see below)
 
 The boards: checkerboard.pdf, 9 x 6 squares of 25 mm, and checkerboard_big.pdf, 5 x 4
 squares of 45 mm for the front camera farther out (small squares are only a few
@@ -42,6 +43,14 @@ in each photo's name (…_r4cm.png), so raised and floor photos mix.
 
 The lens step is optional: without it, `ground` estimates each lens from the floor
 photos (use more placements, spread across the picture, for that).
+
+check (every session; cameras get bumped): put the robot on a STRAIGHT piece of
+road, centered (same gap to grass on both sides) and pointing straight down it,
+with no cross lines in the first ~3 ft. Each camera finds both road edges; small
+turns, tilts, height and sideways shifts are corrected and saved; a big change
+says to redo `floor`. Give the road width once (asphalt edge to edge, inches):
+check --road-width 11.5; it is remembered. --dry-run only reports.
+Saves camera_calibration/checks/check_<time>.png (edges found: red left, blue right).
 
 Everything is saved under camera_calibration/ (photos + <camera>.json); push it
 and the fit can be rerun or checked anywhere with:  python calibrate_cameras.py fit
@@ -349,6 +358,9 @@ def floor_from_saved(name, cam_x=None):
     if cam_x is None:
         cam_x = (cc.load(name) or {}).get("ground", {}).get("cam_x_in", CAM_X_DEFAULT[name])
     calibration = cc.floor_calibration(corner_sets, size, cam_x_in=cam_x, hfov_deg=HFOV_GUESS[name])
+    # A fresh floor fit replaces any session-check corrections.
+    calibration["floor_ground"] = calibration["ground"]
+    calibration["last_check"] = None
     cc.save(name, calibration)
     g = calibration["ground"]
     print(f"{name}: {len(corner_sets)} photos ({raised} with the board raised). Camera {g['height_in']:.1f} in above the floor, tilted "
@@ -399,6 +411,89 @@ def run_floor(cam_x, board="standard", raise_cm=0.0):
     finally:
         close_cameras(opened)
     return 0
+
+
+# ------------------------------------------------------------------ check (every session)
+
+def road_width(given=None):
+    """Road width in inches: given now (and remembered), or remembered, or None."""
+    import json
+    road_json = cc.ROOT / "road.json"
+    if given:
+        road_json.parent.mkdir(parents=True, exist_ok=True)
+        road_json.write_text(json.dumps({"road_width_in": given}, indent=2))
+        return given
+    if road_json.exists():
+        return json.loads(road_json.read_text()).get("road_width_in")
+    return None
+
+
+def run_check(files=None, width_in=None, dry_run=False, force=False):
+    import cv2
+    import road_alignment as ra
+    width_in = road_width(width_in)
+    names = [n for n in ("usb", "front")
+             if (cc.load(n) or {}).get("ground", {}).get("method") == "floor"]
+    if not names:
+        raise SystemExit("No floor calibration yet: run  python calibrate_cameras.py floor  first.")
+    if files:
+        frames = dict(zip(names, (cv2.imread(f) for f in files)))
+    else:
+        opened = open_camera_pair(names)
+        try:
+            frames = {n: snap(*opened[n]) for n in names if n in opened}
+        finally:
+            close_cameras(opened)
+    if width_in is None:
+        print("Road width unknown: height is not checked. Measure the road (asphalt edge to edge)\n"
+              "and run once with --road-width <inches>; it is remembered.")
+    stamp = datetime.now()
+    tops, ok = [], True
+    for name in names:
+        frame = frames.get(name)
+        if frame is None:
+            print(f"{name}: no picture.")
+            ok = False
+            continue
+        calibration = cc.load(name)
+        x_range = ra.X_RANGE[name]
+        left, right, top = ra.road_edges(frame, calibration, x_range)
+        fixed, report = ra.align_camera(calibration, left, right, width_in)
+        tops.append((name, ra.draw_edges(top, calibration, left, right, x_range), frame))
+        if fixed is None:
+            print(f"{name}: {report['error']} - is the robot on a straight road with grass both sides?")
+            ok = False
+            continue
+        width = f", road {report['road_width_in']:.1f} in wide" if report["road_width_in"] else ""
+        print(f"{name}: turned {report['yaw_deg']:+.1f} deg, tilted {report['tilt_deg']:+.1f} deg, "
+              f"height {report['height_pct']:+.0f}% ({report['height_in']:.1f} in), "
+              f"sideways {report['cam_y_in']:+.2f} in{width}; edges fit to "
+              f"{report['edge_rms_in']:.2f} in ({report['edges']} edges seen).")
+        if report["moved_a_lot"] and not force:
+            print(f"   MOVED A LOT ({', '.join(report['moved_a_lot'])}): not saved. Check the mount and that "
+                  f"the robot is straight and centered; if it is, redo  calibrate_cameras.py floor  "
+                  f"(or check --force to accept).")
+            ok = False
+            continue
+        if report["edges"] == "one":
+            print("   only one road edge seen: turn corrected only. Center the robot on the road.")
+        if not dry_run:
+            cc.save(name, {"ground": fixed["ground"],
+                           "last_check": dict(report, time=stamp.isoformat(timespec="seconds"),
+                                              road_width_in_used=width_in)})
+            print("   corrected and saved.")
+    if tops:
+        folder = cc.ROOT / "checks"
+        folder.mkdir(parents=True, exist_ok=True)
+        height = max(t.shape[0] for _, t, _ in tops)
+        pad = lambda img: cv2.copyMakeBorder(img, 0, height - img.shape[0], 0, 4, cv2.BORDER_CONSTANT)
+        out = folder / f"check_{stamp:%Y%m%d_%H%M%S}.png"
+        cv2.imwrite(str(out), np.hstack([pad(t) for _, t, _ in tops]))
+        for name, _, frame in tops:
+            cv2.imwrite(str(out.with_name(out.stem + f"_{name}.png")), frame)
+        print(f"Saved {out}")
+    print("Check OK." if ok else "Check needs attention (see above).")
+    return 0 if ok else 1
 
 
 # ------------------------------------------------------------------ view
@@ -453,6 +548,12 @@ def main(argv=None):
                        help=f"board surface height above the floor in cm (default {BOARD_RAISE_CM:g}: "
                             "the board is on 4 cm foam board; 0 = flat on the floor); saved in each "
                             "photo's name (…_r4cm.png), so photos at different heights mix")
+    check = sub.add_parser("check", help="every session: robot straight and centered on a straight road")
+    check.add_argument("--road-width", type=float, default=None,
+                       help="road width, asphalt edge to edge, inches (given once, remembered)")
+    check.add_argument("--dry-run", action="store_true", help="report only, change nothing")
+    check.add_argument("--force", action="store_true", help="save even a big change")
+    check.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     view = sub.add_parser("view", help="save a bird's-eye picture")
     view.add_argument("files", nargs="*", help="saved frames (usb, front order) instead of live cameras")
     args = parser.parse_args(argv)
@@ -466,6 +567,8 @@ def main(argv=None):
         return run_lens(args.camera)
     if args.step == "ground":
         return run_ground()
+    if args.step == "check":
+        return run_check(args.files or None, args.road_width, args.dry_run, args.force)
     cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}
     if args.step == "floor":
         return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()}, args.board,
