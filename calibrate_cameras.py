@@ -380,9 +380,25 @@ def floor_from_saved(name, cam_x=None):
     return calibration
 
 
-def run_floor(cam_x, board="standard", raise_cm=0.0):
+def set_aside_photos(name):
+    """Move a camera's floor photos to floor/old_<time>/ (kept, but no longer fitted)."""
+    folder = cc.ROOT / "floor"
+    old = sorted(folder.glob(f"*_{name}*.png")) if folder.exists() else []
+    if old:
+        target = folder / f"old_{datetime.now():%Y%m%d_%H%M%S}"
+        target.mkdir(parents=True, exist_ok=True)
+        for path in old:
+            path.rename(target / path.name)
+        print(f"{name}: {len(old)} old floor photos moved to {target} (camera was remounted).")
+    return len(old)
+
+
+def run_floor(cam_x, board="standard", raise_cm=0.0, cameras=CAMERAS, fresh=False):
     import cv2
-    opened = open_camera_pair()
+    if fresh:
+        for name in cameras:
+            set_aside_photos(name)
+    opened = open_camera_pair(cameras)
     if not opened:
         return 1
     folder = cc.ROOT / "floor"
@@ -642,10 +658,14 @@ def main(argv=None):
     sub.add_parser("ground", help="board-on-the-floor photos at measured distances")
     fit = sub.add_parser("fit", help="recompute from the saved photos")
     for p in (floor, fit):
+        p.add_argument("--camera", choices=CAMERAS, default=None,
+                       help="only this camera (the other keeps its calibration and corrections)")
         p.add_argument("--front-x", type=float, default=None,
                        help="front lens position, inches ahead of the bumper (default -5.3)")
         p.add_argument("--usb-x", type=float, default=None,
                        help="near (usb) lens position, inches ahead of the bumper (default 1.0)")
+    floor.add_argument("--fresh", action="store_true",
+                       help="set this camera's old floor photos aside first (after a remount)")
     floor.add_argument("--raise-cm", type=float, default=BOARD_RAISE_CM,
                        help=f"board surface height above the floor in cm (default {BOARD_RAISE_CM:g}: "
                             "the board is on 4 cm foam board; 0 = flat on the floor); saved in each "
@@ -678,9 +698,9 @@ def main(argv=None):
     cam_x = {"front": args.front_x, "usb": args.usb_x} if args.step in ("floor", "fit") else {}
     if args.step == "floor":
         return run_floor({k: (CAM_X_DEFAULT[k] if v is None else v) for k, v in cam_x.items()}, args.board,
-                         args.raise_cm)
+                         args.raise_cm, (args.camera,) if args.camera else CAMERAS, args.fresh)
     if args.step == "fit":
-        for name in CAMERAS:
+        for name in ((args.camera,) if args.camera else CAMERAS):
             if list((cc.ROOT / "floor").glob(f"*_{name}*.png")):
                 floor_from_saved(name, cam_x[name])
                 continue

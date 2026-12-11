@@ -244,5 +244,24 @@ class AimToolTest(unittest.TestCase):
         self.assertLess(abs(cc.load("usb")["last_check"]["yaw_deg"] + 2.5), 0.4)
 
 
+class RemountTest(unittest.TestCase):
+    def test_set_aside_only_that_camera(self):
+        import tempfile
+        from pathlib import Path
+        import calibrate_cameras as tool
+        saved = cc.ROOT
+        cc.ROOT = Path(tempfile.mkdtemp())
+        try:
+            floor = cc.ROOT / "floor"
+            floor.mkdir()
+            for f in ("a_usb_big_r4cm.png", "a_front_big_r4cm.png", "b_usb.png"):
+                (floor / f).write_bytes(b"x")
+            self.assertEqual(tool.set_aside_photos("usb"), 2)
+            self.assertEqual(sorted(p.name for p in floor.glob("*.png")), ["a_front_big_r4cm.png"])
+            self.assertEqual(len(list(floor.glob("old_*/*_usb*.png"))), 2)
+        finally:
+            cc.ROOT = saved
+
+
 if __name__ == "__main__":
     unittest.main()
