@@ -31,7 +31,6 @@ side.mp4 (same frame numbering), frames.csv (time, heading, motor command), mark
 
 import argparse
 import csv
-import math
 from datetime import datetime
 import os
 from pathlib import Path
@@ -51,66 +50,7 @@ MOTOR_INTERVAL = 0.04  # seconds between motor commands (auto-stop is 200 ms)
 # ~11 cm/s (Oct 11 motor trials); 20 was never shown to move it. Turns below ~8
 # barely rotate it. The stick starts at these, so any push past the deadzone moves.
 MIN_SPEED, MIN_TURN = 22, 8
-# Heading hold while creeping, with quiz3_autonomous.py's conventions: physical turn =
-# gain * (held - heading), lifted past the ~4-unit motor dead zone, sent negated
-# (Sabertooth turn is reversed). Without it the robot drifted ~4 deg left in 11 s.
-HOLD_GAIN, HOLD_DEADZONE = 3.0, 4.0
-# IMU 90-degree turn in place (L2 / R2), controlled by ROTATION SPEED, not power.
-# Dec 12 turn_test: power 45 spun ~55 deg/s, but 32 crawled at 5-15 deg/s and stuck
-# (the mats need ~27+ just to keep turning), so a fixed power curve was jerky. Instead:
-# wanted speed = TURN_RATE_GAIN x degrees to go, between TURN_RATE_MIN and
-# TURN_RATE_MAX (deg/s); power starts at TURN_POWER_START and is nudged each update
-# by TURN_POWER_GAIN x (wanted - measured speed), within TURN_POWER_MIN..MAX.
-# Done within TURN_DONE_DEG; a small overshoot (<= TURN_OVERSHOOT_OK_DEG) also ends it.
-TURN_RATE_MAX, TURN_RATE_MIN, TURN_RATE_GAIN = 45.0, 15.0, 2.2
-TURN_POWER_START, TURN_POWER_MIN, TURN_POWER_MAX, TURN_POWER_GAIN = 38.0, 26.0, 60.0, 0.12
-TURN_DONE_DEG, TURN_OVERSHOOT_OK_DEG, TURN_TIMEOUT_S = 2.0, 6.0, 12.0
-TURN_RATE_WINDOW_S = 0.15
-
-
-class RateTurn:
-    """In-place turn to a heading target by rotation speed (headings in degrees, + = right)."""
-
-    def __init__(self, target, now):
-        self.target, self.start = target, now
-        self.power = TURN_POWER_START
-        self.history = []          # (time, heading)
-        self.sign = None
-
-    def to_go(self, heading):
-        return (self.target - heading + 180) % 360 - 180
-
-    def update(self, heading, now):
-        """(raw Sabertooth turn, done, to_go). Sabertooth turn is reversed: right = negative."""
-        to_go = self.to_go(heading)
-        if self.sign is None:
-            self.sign = 1 if to_go > 0 else -1
-        overshot = to_go * self.sign < 0 and abs(to_go) <= TURN_OVERSHOOT_OK_DEG
-        if abs(to_go) <= TURN_DONE_DEG or overshot or now - self.start > TURN_TIMEOUT_S:
-            return 0, True, to_go
-        self.history = [(t, h) for t, h in self.history if now - t <= TURN_RATE_WINDOW_S] + [(now, heading)]
-        wanted = max(TURN_RATE_MIN, min(TURN_RATE_MAX, TURN_RATE_GAIN * abs(to_go)))
-        if len(self.history) >= 2 and self.history[-1][0] - self.history[0][0] > 0.03:
-            (t0, h0), (t1, h1) = self.history[0], self.history[-1]
-            turned = ((h1 - h0 + 180) % 360 - 180) * (1 if to_go > 0 else -1)   # toward the target
-            rate = turned / (t1 - t0)
-            self.power = max(TURN_POWER_MIN, min(TURN_POWER_MAX,
-                                                 self.power + TURN_POWER_GAIN * (wanted - rate)))
-        return -round(math.copysign(self.power, to_go)), False, to_go
-
-
-def hold_turn(error_deg, max_turn):
-    """Raw Sabertooth turn that steers back toward the held heading.
-
-    error_deg = heading - held heading (IMU: right positive). Turned left (negative
-    error) asks for a physical right turn, which is a negative raw command.
-    """
-    physical = max(-max_turn, min(max_turn, HOLD_GAIN * -error_deg))
-    if abs(physical) < 0.5:
-        return 0
-    span = max_turn - HOLD_DEADZONE
-    physical = math.copysign(HOLD_DEADZONE + abs(physical) * span / max_turn, physical)
-    return -round(physical)
+from motion import TURN_TIMEOUT_S, RateTurn, hold_turn
 
 
 def open_writer(cv2, path, fps, size):

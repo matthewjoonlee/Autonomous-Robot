@@ -1,0 +1,120 @@
+"""Course controller decisions on synthetic perception (no cameras, no motors)."""
+
+import unittest
+
+from course import AXLE_IN, Course
+
+
+class Robot:
+    """Straight-line kinematics: forward speed per command, in-place turns at 45 deg/s."""
+
+    def __init__(self, cross_at=46.0, mat_at=None):
+        self.x = 0.0                 # bumper distance driven
+        self.heading = 0.0
+        self.cross_at, self.mat_at = cross_at, mat_at
+
+    def step(self, command, dt):
+        speed, turn = command
+        self.x += (4.6 * speed / 22 if speed > 0 else 0.0) * dt
+        if speed == 0 and turn:
+            self.heading += (-1 if turn > 0 else 1) * 45.0 * dt
+
+    def perception(self, frame_id, t):
+        lane = {"center_in": 0.0, "heading_deg": 0.0, "edges": "both"}
+        cross = None
+        D = None if self.cross_at is None else self.cross_at - self.x
+        if D is not None and 2.0 < D < 48.0:
+            cross = {"x_in": D, "dashes": 3, "left": False, "right": True}
+        mat = None
+        if self.mat_at is not None:
+            E = self.mat_at - self.x
+            if E < 32:
+                mat = {"near_in": max(0.0, E) if E > 4.5 else 0.0, "depth_in": 30.0}
+        return {"frame_id": frame_id, "timestamp": t, "lane_usb": lane, "lane_front": lane,
+                "cross": cross, "mat": mat}
+
+
+def run(mode, sign, robot, seconds=40.0):
+    course = Course(mode)
+    t, dt, frame, said, applied = 0.0, 0.04, 0, [], (0, 0)
+    course.start(t, robot.heading)
+    while t < seconds and course.state not in ("complete", "stopped"):
+        if round(t / dt) % 3 == 0:
+            frame += 1
+        command = course.update(t, robot.heading, applied, robot.perception(frame, t), sign)
+        said += [(round(t, 1), p, course.D) for p in course.say]
+        course.say.clear()
+        robot.step(command, dt)
+        applied = command
+        t += dt
+    return course, said
+
+
+class CourseTest(unittest.TestCase):
+    def test_right_turn_sequence_and_turn_point(self):
+        robot = Robot()
+        course, said = run("one", "RIGHT", robot)
+        phrases = [p for _, p, _ in said]
+        order = ["Read the sign", "Right sign, will turn right", "Pause zone", "Entering intersection",
+                 "Turn zone", "Turning right", "Turn complete", "Exiting intersection", "Continue travel",
+                 "Run complete"]
+        self.assertEqual([p for p in phrases if p in order], order)
+        turn_D = next(D for _, p, D in said if p == "Turning right")
+        self.assertAlmostEqual(turn_D, -AXLE_IN, delta=0.6)
+        self.assertAlmostEqual(robot.heading, 90.0, delta=3.0)
+        self.assertEqual(course.state, "complete")
+
+    def test_pause_stops_four_seconds_in_pause_zone(self):
+        robot = Robot()
+        course, said = run("one", "PAUSE", robot)
+        times = {p: (t, D) for t, p, D in said}
+        stop_t, stop_D = times["Pausing"]
+        go_t, _ = times["Continuing straight"]
+        self.assertAlmostEqual(go_t - stop_t, 4.0, delta=0.15)
+        self.assertTrue(6.3 < stop_D < 16.0)       # stopped in the pause zone, before entering
+        self.assertAlmostEqual(robot.heading, 0.0, delta=0.5)
+        self.assertIn("Exiting intersection", times)
+
+    def test_straight_never_stops(self):
+        robot = Robot()
+        speeds = []
+        course = Course("one")
+        t, frame, applied = 0.0, 0, (0, 0)
+        course.start(0.0, 0.0)
+        while t < 30 and course.state == "driving":
+            frame += 1
+            command = course.update(t, robot.heading, applied, robot.perception(frame, t), "STRAIGHT")
+            if course.state == "driving" and course.D is not None and -20 < course.D < 40:
+                speeds.append(command[0])
+            course.say.clear()
+            robot.step(command, 0.04)
+            applied = command
+            t += 0.04
+        self.assertTrue(speeds and min(speeds) > 0)
+
+    def test_no_sign_waits_then_goes_straight(self):
+        robot = Robot()
+        course, said = run("one", None, robot)
+        phrases = [p for _, p, _ in said]
+        self.assertIn("Reading sign", phrases)
+        self.assertIn("No sign. Going straight", phrases)
+
+    def test_lane_mode_stops_on_mat(self):
+        robot = Robot(cross_at=None, mat_at=40.0)
+        course, said = run("lane", None, robot)
+        self.assertEqual(course.state, "complete")
+        self.assertIn("Course complete", [p for _, p, _ in said])
+        self.assertGreater(robot.x - 40.0, 15.0)        # whole robot (14 in) on the mat
+
+    def test_stale_perception_stops(self):
+        course = Course("lane")
+        course.start(0.0, 0.0)
+        lane = {"center_in": 0.0, "heading_deg": 0.0}
+        course.update(0.1, 0.0, (0, 0), {"frame_id": 1, "timestamp": 0.1, "lane_usb": lane})
+        course.update(0.2, 0.0, (24, 0), None)
+        course.update(1.5, 0.0, (24, 0), None)
+        self.assertEqual(course.state, "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()

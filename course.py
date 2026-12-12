@@ -1,0 +1,572 @@
+"""Final course controller logic: lane, intersections, signs, end mat. No hardware.
+
+The controller owns every decision and the only motor command (Week 13/14). It is
+fed, many times a second:
+  - the IMU heading (degrees, + = right),
+  - the motor command actually applied since the last update (for odometry),
+  - the newest road perception result (road_worker) and steady sign label (sign_service).
+It returns the motor command, the phase to show, and phrases to say.
+
+Distances: everything in inches along the road, from measured geometry.
+  D  = cross-road center line distance ahead of the FRONT BUMPER (+ = still ahead),
+       from the cross road's dashes (48 in down to ~2 in), then odometry.
+  The drive wheels (turning point) are AXLE_IN behind the bumper (measured 13+ in,
+  Dec 12); a 90 deg turn started with them over the center line lands centered.
+
+Intersection stages (front bumper D unless noted; Week 10 zones, spaced so each
+can be announced):
+  Read the sign          cross road locked within READ_IN (~40 in)
+  Pause zone             D <= PAUSE_ZONE_IN (the corner curves begin); a PAUSE sign
+                         stops at PAUSE_STOP_IN for PAUSE_S, then goes straight
+  Entering intersection  D <= CROSS_HALF_IN (front at the cross road's near edge)
+  Turn zone              robot middle over the center line (D = -BODY/2)
+  turn (left/right)      drive wheels over the center line (D = -AXLE_IN): IMU turn
+  Exiting intersection   straight: robot middle past the far edge;
+                         turn: turn finished, driving out
+  Continue travel        straight: rear past the far edge; turn: EXIT_AFTER_TURN_IN driven
+Inside the intersection the lane edges mislead (no grass beside the road), so the
+robot holds the road direction on the IMU from Entering to Continue.
+"""
+
+from dataclasses import dataclass, field
+import math
+
+from motion import RateTurn, hold_turn, lane_turn
+
+AXLE_IN = 13.25            # front bumper to drive-wheel axle (user, Dec 12: "13, a little over")
+BODY_IN = 14.2             # front bumper to rear (36 cm body)
+CROSS_HALF_IN = 6.3        # cross road 32 cm wide
+
+PHASE_TEXT = {
+    "idle": "Ready", "lane": "Lane following", "read": "Read the sign", "pause_zone": "Pause zone",
+    "pausing": "Pausing", "entering": "Entering intersection", "turn_zone": "Turn zone",
+    "turning": "Turning", "exiting": "Exiting intersection", "continue": "Continue travel",
+    "end_ahead": "End mat ahead", "complete": "Course complete", "stopped": "Stopped",
+    "wait_sign": "Reading sign",
+}
+SIGN_WORDS = {"LEFT": "Left", "RIGHT": "Right", "STRAIGHT": "Straight", "PAUSE": "Pause"}
+ACTION_WORDS = {"LEFT": "Turning left", "RIGHT": "Turning right", "STRAIGHT": "Going straight",
+                "PAUSE": "Pausing"}
+# Said with the sign: what the robot will do at this intersection.
+PLAN_WORDS = {"LEFT": "will turn left", "RIGHT": "will turn right", "STRAIGHT": "will go straight",
+              "PAUSE": "will pause"}
+
+
+@dataclass
+class Settings:
+    lane_speed: int = 24          # forward command on open road
+    slow_speed: int = 22          # forward command from "Read the sign" to "Continue travel"
+    max_turn: int = 20            # steering limit while driving (raw; ~12 deg/s of turning at 20)
+    lane_gain: float = 5.0        # degrees of aim per inch off center (Dec 12 model: edge start
+                                  # within 1 in after ~3.8 ft, no overshoot; 2.5 took 5.3 ft)
+    lane_max_target: float = 20.0
+    read_in: float = 40.0
+    pause_zone_in: float = 16.0
+    pause_stop_in: float = 11.0
+    pause_s: float = 4.0
+    sign_wait_s: float = 3.0      # no sign yet at the pause line: wait this long, then straight
+    exit_after_turn_in: float = 8.0
+    continue_margin_in: float = 2.0
+    mat_stop_in: float = 18.0     # drive this far past the mat's near edge (robot 14 in long)
+    after_intersection_in: float = 24.0   # one-intersection mode: drive on, then stop
+    lane_lost_s: float = 1.5
+    stale_s: float = 1.0          # perception older than this: stop
+    max_off_road_deg: float = 50.0
+    speed_table: dict = field(default_factory=lambda: {22: 4.6})   # in/s, Dec 12 lab
+
+
+# ------------------------------------------------------------------ odometry
+
+class Odometer:
+    """Distance driven forward (inches), from the applied speed command.
+
+    Speed per command comes from measurements (cross-road and mat edges approaching
+    at a known rate), starting from the table; commands not measured yet scale the
+    nearest known one.
+    """
+
+    def __init__(self, table):
+        self.speeds = dict(table)
+        self.distance = 0.0
+
+    def speed(self, command):
+        if command <= 0:
+            return 0.0
+        if command in self.speeds:
+            return self.speeds[command]
+        nearest = min(self.speeds, key=lambda c: abs(c - command))
+        return self.speeds[nearest] * command / nearest
+
+    def advance(self, command, dt):
+        self.distance += self.speed(command) * dt
+
+    def learn(self, command, rate):
+        if command > 0 and 1.5 < rate < 20.0:
+            old = self.speeds.get(command)
+            self.speeds[command] = rate if old is None else 0.7 * old + 0.3 * rate
+
+
+class EdgeTracker:
+    """A fixed ground line ahead (cross-road center line, mat edge) as distance ahead.
+
+    Position = anchor - odometer distance. Locks after `confirm` readings that agree
+    with the motion; then a reading more than `gate` in off the prediction is ignored
+    (a stray dash, a far second intersection). Readings while driving at one steady
+    command also measure that command's speed.
+    """
+
+    def __init__(self, confirm=3, gate=3.0, min_x=None, max_x=None):
+        self.confirm, self.gate, self.min_x, self.max_x = confirm, gate, min_x, max_x
+        self.reset()
+
+    def reset(self):
+        self.anchor = None
+        self.candidates = []
+        self.rejects = []
+        self.samples = []       # (time, reading + odometer) for the speed estimate
+
+    @property
+    def locked(self):
+        return self.anchor is not None
+
+    def distance(self, odometer):
+        return None if self.anchor is None else self.anchor - odometer.distance
+
+    def observe(self, x, odometer, t, command):
+        if x is None:
+            return
+        if self.min_x is not None and x < self.min_x and not self.locked:
+            return
+        if self.max_x is not None and x > self.max_x:
+            return
+        value = x + odometer.distance        # constant for a fixed line if odometry is right
+        if not self.locked:
+            self.candidates = [c for c in self.candidates if t - c[0] <= 1.5] + [(t, value)]
+            values = sorted(v for _, v in self.candidates)
+            if len(values) >= self.confirm:
+                mid = values[len(values) // 2]
+                agree = [v for v in values if abs(v - mid) <= 2.0]
+                if len(agree) >= self.confirm:
+                    self.anchor = sum(agree) / len(agree)
+                    self.candidates = []
+            return
+        error = value - self.anchor
+        if abs(error) > self.gate:
+            self.rejects = [r for r in self.rejects if t - r[0] <= 1.0] + [(t, value)]
+            # Five agreeing readings a little off: the odometry drifted, follow them. Far
+            # off (> 10 in) is another line (the next intersection), never this one.
+            if (len(self.rejects) >= 5 and abs(error) < 10.0
+                    and max(v for _, v in self.rejects) - min(v for _, v in self.rejects) < 2.0):
+                self.anchor = sum(v for _, v in self.rejects) / len(self.rejects)   # odometry was off
+                self.rejects = []
+            return
+        self.rejects = []
+        self.anchor += 0.4 * error
+        # Speed: readings x at times t while the command stayed the same.
+        self.samples = [s for s in self.samples if s[2] == command and t - s[0] <= 2.0] + [(t, x, command)]
+        if command > 0 and len(self.samples) >= 6 and self.samples[-1][0] - self.samples[0][0] >= 1.0:
+            ts = [s[0] for s in self.samples]
+            xs = [s[1] for s in self.samples]
+            mt, mx = sum(ts) / len(ts), sum(xs) / len(xs)
+            var = sum((a - mt) ** 2 for a in ts)
+            if var > 0:
+                slope = sum((a - mt) * (b - mx) for a, b in zip(ts, xs)) / var
+                odometer.learn(command, -slope)
+            self.samples = self.samples[-3:]
+
+
+# ------------------------------------------------------------------ lane
+
+def fuse_lane(usb, front, max_disagree_in=2.0):
+    """One lane reading from the two cameras: the top camera first (closest, never fooled
+    by far geometry); the front camera alone only when the top camera has nothing;
+    averaged when they agree."""
+    if usb and front:
+        if abs(usb["center_in"] - front["center_in"]) <= max_disagree_in:
+            return {"center_in": (usb["center_in"] + front["center_in"]) / 2,
+                    "heading_deg": (usb["heading_deg"] + front["heading_deg"]) / 2, "source": "both"}
+        return dict(usb, source="usb")
+    if usb:
+        return dict(usb, source="usb")
+    if front:
+        return dict(front, source="front")
+    return None
+
+
+class Lane:
+    """Road direction in IMU terms, and the latest offset from the lane center."""
+
+    def __init__(self):
+        self.road_dir = None     # IMU heading that points along the road
+        self.center_in = None
+        self.seen_t = None
+
+    def observe(self, reading, heading, t):
+        if reading is None or heading is None:
+            return
+        measured = heading - reading["heading_deg"]   # road_view: + = road turns off left
+        if self.road_dir is None:
+            self.road_dir = measured
+        else:
+            error = (measured - self.road_dir + 180) % 360 - 180
+            if abs(error) > 25:            # not this road (wrong edge, a branch): ignore
+                return
+            self.road_dir += 0.3 * error
+        self.center_in = reading["center_in"]
+        self.seen_t = t
+
+    def heading_rel(self, heading):
+        if self.road_dir is None or heading is None:
+            return None
+        return (heading - self.road_dir + 180) % 360 - 180
+
+
+# ------------------------------------------------------------------ the controller
+
+class Course:
+    """modes: "lane" (Station 3: lane + end mat), "one" (Station 4: one intersection),
+    "full" (Station 5: until the end mat)."""
+
+    def __init__(self, mode="full", settings=None):
+        self.mode = mode
+        self.s = settings or Settings()
+        self.odo = Odometer(self.s.speed_table)
+        self.state = "idle"
+        self.phase = "idle"
+        self.say = []
+        self.message = ""
+        self.lane = Lane()
+        # First lock only from 16+ in: real cross roads are first seen 40-48 in out; a
+        # steady false reading near the cameras' seam (~11.7 in) must not start one.
+        self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=16.0)
+        self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0)
+        self.mat_seen = 0
+        self.last_t = None
+        self.last_frame = None
+        self.perception_t = None
+        self.command = (0, 0)
+        self.turn = None
+        self.until = None
+        self.action = None
+        self.sign_label = None
+        self.sign_label_t = None
+        self.sign_announced = False
+        self.inter = None          # per-intersection progress
+        self.done_at = None        # odometer distance for a delayed stop
+        self.correcting = None     # lane recovery announcements
+        self.centered_since = None
+        self.log = []
+        self.branches = None
+        self.start_t = None
+
+    # ---------------------------------------------------------- helpers
+    def _say(self, phrase):
+        self.say.append(phrase)
+
+    def _phase(self, phase, phrase=True):
+        if phase != self.phase:
+            self.phase = phase
+            self.log.append((self.last_t, phase, self.D))
+            if phrase:
+                self._say(phrase if isinstance(phrase, str) else PHASE_TEXT[phase])
+
+    @property
+    def D(self):
+        return self.cross.distance(self.odo)
+
+    def start(self, t, heading):
+        self.state, self.last_t = "driving", t
+        self.start_t = self.perception_t = t
+        self.lane = Lane()
+        self.cross.reset()
+        self.mat.reset()
+        self.inter = None
+        self.action = None
+        self.phase = None
+        self._phase("lane", "Lane following" if self.mode == "lane" else "Starting")
+
+    def stop(self, reason="Stopped"):
+        if self.state not in ("idle", "stopped", "complete"):
+            self.state = "stopped"
+            self.message = reason
+            self.phase = "stopped"
+            self._say(reason)
+        self.command = (0, 0)
+        self.turn = None
+
+    # ---------------------------------------------------------- perception
+    def _perceive(self, road, heading, t, command):
+        if not road or road.get("frame_id") == self.last_frame or "error" in road:
+            return
+        self.last_frame = road["frame_id"]
+        self.perception_t = t
+        rt = road.get("timestamp", t)
+        if not self._lane_suspended():
+            self.lane.observe(fuse_lane(road.get("lane_usb"), road.get("lane_front")), heading, rt)
+        cross = road.get("cross")
+        self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command)
+        if cross and self.cross.locked:
+            self.branches = (cross["left"], cross["right"])
+        mat = road.get("mat")
+        if mat:
+            self.mat_seen += 1
+            if mat["near_in"] >= 5.0:
+                self.mat.observe(mat["near_in"], self.odo, rt, command)
+            elif not self.mat.locked and self.mat_seen >= 3:
+                self.mat.anchor = self.odo.distance        # already at the edge
+        else:
+            self.mat_seen = 0
+
+    def _lane_suspended(self):
+        if self.inter and self.inter.get("entered") and not self.inter.get("continued"):
+            return True
+        E = self.mat.distance(self.odo)
+        return E is not None and E < 10.0
+
+    # ---------------------------------------------------------- sign
+    def _sign(self, label, t):
+        if label:
+            self.sign_label, self.sign_label_t = label, t
+
+    def _recent_sign(self, t):
+        if self.sign_label and t - self.sign_label_t <= 3.0:
+            return self.sign_label
+        return None
+
+    # ---------------------------------------------------------- main update
+    def update(self, t, heading, applied, road=None, sign_label=None):
+        """One control step. applied = (speed, turn) sent since the previous update."""
+        if self.last_t is not None:
+            self.odo.advance(applied[0], max(0.0, t - self.last_t))
+        self.last_t = t
+        self._perceive(road, heading, t, applied[0])
+        self._sign(sign_label, t)
+        if self.state in ("idle", "stopped", "complete"):
+            self.command = (0, 0)
+            return self.command
+        if heading is None:
+            self.stop("No heading. Stopping.")
+            return self.command
+        if self.perception_t is not None and t - self.perception_t > self.s.stale_s and self.state == "driving":
+            self.stop("Camera lost. Stopping.")
+            return self.command
+
+        if self.state == "turning":
+            raw, done, _ = self.turn.update(heading, t)
+            if done:
+                self.lane.road_dir = self.turn.target
+                self.lane.center_in = None
+                self.turn = None
+                self.state = "driving"
+                self.inter["turned_at"] = self.odo.distance
+                self._say("Turn complete")
+                self._phase("exiting")
+                self.command = (0, 0)
+            else:
+                self.command = (0, raw)
+            return self.command
+        if self.state == "pausing":
+            if t >= self.until:
+                self.state = "driving"
+                self._say("Continuing straight")
+                self.action = "STRAIGHT_AFTER_PAUSE"
+            self.command = (0, 0)
+            return self.command
+        if self.state == "wait_sign":
+            label = self._recent_sign(t)
+            if label or t >= self.until:
+                self.state = "driving"
+                if label:
+                    self.sign_announced = True
+                    self._say(f"{SIGN_WORDS[label]} sign, {PLAN_WORDS[label]}")
+                self._take_action(label or "STRAIGHT", t, read=bool(label))
+            self.command = (0, 0)
+            return self.command
+
+        # ----- driving
+        if self.lane.road_dir is None:                 # not seen the road yet: wait for it
+            if t - self.start_t > 3.0:
+                self.stop("No lane found. Stopping.")
+            self.command = (0, 0)
+            return self.command
+        speed = self._intersection(t, heading)
+        if self.state != "driving":
+            return self.command
+        if self._end_mat(t):
+            return self.command
+        if self.done_at is not None and self.odo.distance >= self.done_at:
+            self.state = "complete"
+            self._phase("complete", "Run complete")
+            self.command = (0, 0)
+            return self.command
+        self.command = (speed, self._steer(t, heading))
+        return self.command
+
+    def _steer(self, t, heading):
+        rel = self.lane.heading_rel(heading)
+        if rel is None:
+            return 0
+        if abs(rel) > self.s.max_off_road_deg and not self._lane_suspended():
+            self.stop("Off course. Stopping.")
+            return 0
+        fresh = self.lane.seen_t is not None and t - self.lane.seen_t <= 0.5
+        if self._lane_suspended() or not fresh or self.lane.center_in is None:
+            if (not self._lane_suspended() and self.lane.seen_t is not None
+                    and t - self.lane.seen_t > self.s.lane_lost_s):
+                self.stop("Lane lost. Stopping.")
+                return 0
+            return hold_turn(rel, self.s.max_turn)      # hold the road direction
+        turn, _ = lane_turn(self.lane.center_in, rel, self.s.max_turn, self.s.lane_gain, self.s.lane_max_target)
+        self._recovery_words(t)
+        return turn
+
+    def _recovery_words(self, t):
+        """Lane mode: say when recovering and when centered again (Station 3 audio)."""
+        if self.mode != "lane" or self.inter:
+            return
+        c = self.lane.center_in
+        if abs(c) > 2.0:
+            side = "left" if c > 0 else "right"
+            if self.correcting != side:
+                self.correcting = side
+                self.centered_since = None
+                self._say(f"Correcting {side}")
+        elif abs(c) < 0.75 and self.correcting:
+            if self.centered_since is None:
+                self.centered_since = t
+            elif t - self.centered_since > 1.0:
+                self.correcting = None
+                self._say("Centered")
+
+    # ---------------------------------------------------------- intersection
+    def _intersection(self, t, heading):
+        s = self.s
+        D = self.D
+        if self.inter is None:
+            if self.mode == "one" and self.done_at is not None:
+                return s.lane_speed                    # one intersection done: just drive on
+            if D is None or D > s.read_in:
+                if self.phase not in ("lane", "end_ahead"):
+                    self._phase("lane", False)
+                return s.lane_speed
+            self.inter = {"road_dir": self.lane.road_dir}
+            self.sign_announced = False
+            self.action = None
+            if self.mode != "lane":
+                self._phase("read")
+        inter = self.inter
+        silent = self.mode == "lane"
+        label = self._recent_sign(t)
+        if self.mode != "lane" and label and not self.sign_announced and not inter.get("entered"):
+            self.sign_announced = True
+            self.action = label
+            self._say(f"{SIGN_WORDS[label]} sign, {PLAN_WORDS[label]}")
+        action = "STRAIGHT" if self.mode == "lane" else self.action
+
+        if inter.get("turned_at") is not None:          # left/right: driving out
+            driven = self.odo.distance - inter["turned_at"]
+            if driven >= s.exit_after_turn_in:
+                return self._finish_intersection()
+            return s.slow_speed
+
+        if D is None:
+            return s.slow_speed
+        if D <= s.pause_zone_in and not inter.get("pause_zone"):
+            inter["pause_zone"] = True
+            if not silent:
+                self._phase("pause_zone")
+        if not inter.get("decided") and D <= s.pause_stop_in:
+            inter["decided"] = True
+            if silent:                                   # lane mode: just drive through
+                action = None
+                inter["silent"] = True
+        if not inter.get("decided_action") and inter.get("decided") and not inter.get("silent"):
+            inter["decided_action"] = True
+            if action is None:                           # nothing read yet: stop and look
+                self.state, self.until = "wait_sign", t + s.sign_wait_s
+                self.command = (0, 0)
+                self._phase("wait_sign")
+                return 0
+            self._take_action(action, t, read=True)
+            if self.state != "driving":
+                return 0
+        if D <= CROSS_HALF_IN and not inter.get("entered"):
+            inter["entered"] = True
+            if self.lane.road_dir is not None:
+                inter["road_dir"] = self.lane.road_dir
+            if not silent:
+                self._phase("entering")
+        if D <= -BODY_IN / 2 and not inter.get("turn_zone"):
+            inter["turn_zone"] = True
+            if not silent:
+                self._phase("turn_zone")
+        if self.action in ("LEFT", "RIGHT") and not silent and D <= -AXLE_IN:
+            target = inter["road_dir"] + (90.0 if self.action == "RIGHT" else -90.0)
+            self.turn = RateTurn(target, t)
+            self.state = "turning"
+            self.command = (0, 0)
+            self._phase("turning", ACTION_WORDS[self.action])
+            return 0
+        if D <= -(BODY_IN / 2 + CROSS_HALF_IN) and not inter.get("exiting"):
+            inter["exiting"] = True
+            if not silent:
+                self._phase("exiting")
+        if D <= -(BODY_IN + CROSS_HALF_IN + s.continue_margin_in):
+            return self._finish_intersection()
+        return s.slow_speed
+
+    def _take_action(self, action, t, read):
+        self.action = action
+        if action == "PAUSE":
+            self.state, self.until = "pausing", t + self.s.pause_s
+            self.command = (0, 0)
+            self._phase("pausing", "Pausing")
+        elif action == "STRAIGHT":
+            self._say("Going straight" if read else "No sign. Going straight")
+        # LEFT / RIGHT: already said with the sign; "Turning ..." when the turn starts.
+
+    def _finish_intersection(self):
+        self.inter["continued"] = True
+        self.lane.seen_t = self.last_t      # lane readings resume now: restart the lost timer
+        if self.mode != "lane":
+            self._phase("continue")
+        self.inter = None
+        self.cross.reset()
+        self.sign_label = None
+        if self.mode == "one" and self.done_at is None:
+            self.done_at = self.odo.distance + self.s.after_intersection_in
+        return self.s.lane_speed
+
+    # ---------------------------------------------------------- end mat
+    def _end_mat(self, t):
+        E = self.mat.distance(self.odo)
+        if E is None or self.mode == "one":
+            return False
+        if self.phase != "end_ahead" and self.phase != "complete":
+            self._phase("end_ahead")
+        if E <= -self.s.mat_stop_in:
+            self.state = "complete"
+            self.command = (0, 0)
+            self._phase("complete")
+            return True
+        return False
+
+
+def describe(course):
+    """One status line for the display and the log."""
+    D = course.D
+    parts = [PHASE_TEXT.get(course.phase, course.phase or "")]
+    if course.action:
+        parts.append(f"action {course.action.split('_')[0].lower()}")
+    if D is not None:
+        parts.append(f"cross {D:+.1f} in")
+    E = course.mat.distance(course.odo)
+    if E is not None:
+        parts.append(f"mat {E:+.1f} in")
+    if course.lane.center_in is not None:
+        parts.append(f"lane {course.lane.center_in:+.1f} in")
+    return "  ".join(parts)
+
+
+def finite(x):
+    return x is not None and math.isfinite(x)
