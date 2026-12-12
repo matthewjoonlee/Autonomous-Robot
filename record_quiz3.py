@@ -214,7 +214,7 @@ def main():
         from picamera2 import Picamera2
         from calibrate_track import choose_front
         from camera_setup import (FRONT_SIZE, LEGACY_FRONT_SIZE, SIDE_SIZE, front_bgr,
-                                  front_config, side_bgr, side_config)
+                                  front_config, near_bgr, side_config)
         from capture_quiz3 import grab
         from capture_side_camera import choose_side
 
@@ -395,7 +395,7 @@ def main():
                 side_frame = None
                 if side is not None:
                     try:
-                        side_frame = with_timeout(lambda: grab(side, side_bgr)[0], 3)
+                        side_frame = with_timeout(lambda: grab(side, near_bgr)[0], 3)
                     except Exception as exc:
                         if isinstance(exc, TimeoutError):
                             HUNG.append(side)
