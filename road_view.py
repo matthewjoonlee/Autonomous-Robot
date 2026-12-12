@@ -99,6 +99,55 @@ def fit_lane(left, right, width):
             "points": int(len(rows)), "fit_in": residual, "width_in": measured_width}
 
 
+# ------------------------------------------------------------------ cross road
+
+class CrossRoad:
+    """Where the next cross road's center line is, from its yellow dashes.
+
+    The main road's dashes run along the robot (vertical in the top-down view); the
+    cross road's run across it (horizontal). Every horizontal dash in view gives
+    the cross road's center line distance ahead of the front bumper (x, inches) and
+    which side(s) the cross road goes (dash y: + left, - right).
+    Seen from about 46 in (front camera) down to about 2 in (top camera).
+    """
+
+    def __init__(self, calibrations=None, x_range=(0.0, 48.0), y_half=24.0, px_per_in=6):
+        calibrations = calibrations or [cc.load("usb"), cc.load("front")]
+        self.scale = px_per_in
+        self.view = cc.BirdEye(calibrations, x_range=x_range, y_range=(-y_half, y_half),
+                               px_per_in=px_per_in)
+
+    def measure(self, near, front, top=None):
+        """{"x_in", "dashes", "left", "right"} or None. `top`: an already rendered view."""
+        import cv2
+        if top is None:
+            top = self.view.render([near, front], grid_in=0)
+        hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
+        h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+        # Yellow paint: hue 15-35 (grass is greener, 37-43; road is blue-grey, ~100).
+        # The top (usb) camera's colors are washed out: its dashes are pale, so there
+        # brightness counts more than saturation.
+        near = self.view.owner == 0
+        yellow = ((h >= 15) & (h <= 35)
+                  & (((s >= 50) & (v >= 100)) | (near & (s >= 20) & (v >= 150)))).astype(np.uint8)
+        n, _, stats, centers = cv2.connectedComponentsWithStats(yellow)
+        dashes = []
+        for i in range(1, n):
+            _, _, w, hh, area = stats[i]
+            # A dash: ~2 in long across the road, under ~1 in deep (not a patch of grass).
+            if (area >= 6 and w >= 1.5 * hh and 1.2 * self.scale <= w <= 4 * self.scale
+                    and hh <= 1.5 * self.scale):
+                dashes.append((float(self.view.row_to_x(centers[i][1])),
+                               float(self.view.col_to_y(centers[i][0]))))
+        if not dashes:
+            return None
+        d = np.array(dashes)
+        x = float(np.median(d[:, 0]))
+        d = d[np.abs(d[:, 0] - x) < 2.0]          # dashes on one line across the road
+        return {"x_in": float(np.median(d[:, 0])), "dashes": int(len(d)),
+                "left": bool((d[:, 1] > 3).any()), "right": bool((d[:, 1] < -3).any())}
+
+
 # ------------------------------------------------------------------ recordings
 
 def read_recording(folder):
