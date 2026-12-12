@@ -30,6 +30,8 @@ import road_alignment as ra
 
 ROAD_WIDTH_IN = 12.0
 MIN_EDGE_POINTS = 8
+MAX_SLOPE = 1.0          # edges up to 45 deg off the robot's heading (a push or a recovery)
+WIDTH_TOLERANCE_IN = 1.5  # both edges seen but this far from the road width: not the road
 
 
 class CameraLane:
@@ -62,7 +64,7 @@ def ra_width():
 
 
 def _straight(pixels, calibration):
-    inliers = ra.straight_inliers(pixels, calibration)
+    inliers = ra.straight_inliers(pixels, calibration, max_slope=MAX_SLOPE)
     if len(inliers) < MIN_EDGE_POINTS:
         return np.zeros((0, 2))
     return cc.image_to_ground(inliers, calibration).astype(np.float64)
@@ -90,6 +92,8 @@ def fit_lane(left, right, width):
     if len(left) and len(right):
         at = lambda pts: np.mean(pts[:, 1] - slope * pts[:, 0])
         measured_width = float(at(left) - at(right))
+        if abs(measured_width - width) > WIDTH_TOLERANCE_IN:
+            return None
     return {"center_in": float(center), "heading_deg": math.degrees(math.atan(slope)),
             "edges": "both" if len(left) and len(right) else ("left" if len(left) else "right"),
             "points": int(len(rows)), "fit_in": residual, "width_in": measured_width}

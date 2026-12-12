@@ -131,7 +131,8 @@ def edge_view(calibration, x_range, y_half=Y_HALF_IN, px_per_in=PX_PER_IN):
 
 # ------------------------------------------------------------------ alignment
 
-def straight_inliers(pixels, calibration, tolerance_in=0.6, min_span_in=3.0, tries=200, seed=0):
+def straight_inliers(pixels, calibration, tolerance_in=0.6, min_span_in=3.0, tries=200, seed=0,
+                     max_slope=0.5):
     """The edge points lying on one straight line (RANSAC, in current ground inches).
 
     Strays - a curve, a cross line, a shadow - are dropped before the fit. Empty if
@@ -148,7 +149,7 @@ def straight_inliers(pixels, calibration, tolerance_in=0.6, min_span_in=3.0, tri
         if abs(dx) < 1.0:
             continue
         slope = (g[j, 1] - g[i, 1]) / dx
-        if abs(slope) > 0.5:                     # > ~27 deg off straight ahead: not this road
+        if abs(slope) > max_slope:               # 0.5 = ~27 deg off straight ahead: not this road
             continue
         inside = np.abs(g[:, 1] - (g[i, 1] + slope * (g[:, 0] - g[i, 0]))) < tolerance_in
         if inside.sum() > best.sum():
