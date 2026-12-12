@@ -99,6 +99,20 @@ class RateTurn:
         return -round(math.copysign(self.power, to_go)), False, to_go
 
 
+def hold_turn(error_deg, max_turn):
+    """Raw Sabertooth turn that steers back toward the held heading.
+
+    error_deg = heading - held heading (IMU: right positive). Turned left (negative
+    error) asks for a physical right turn, which is a negative raw command.
+    """
+    physical = max(-max_turn, min(max_turn, HOLD_GAIN * -error_deg))
+    if abs(physical) < 0.5:
+        return 0
+    span = max_turn - HOLD_DEADZONE
+    physical = math.copysign(HOLD_DEADZONE + abs(physical) * span / max_turn, physical)
+    return -round(physical)
+
+
 def open_writer(cv2, path, fps, size):
     """MP4 video writer, falling back to MJPG AVI if this OpenCV lacks mp4v."""
     writer = cv2.VideoWriter(str(path.with_suffix(".mp4")), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
