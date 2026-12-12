@@ -55,38 +55,48 @@ MIN_SPEED, MIN_TURN = 22, 8
 # gain * (held - heading), lifted past the ~4-unit motor dead zone, sent negated
 # (Sabertooth turn is reversed). Without it the robot drifted ~4 deg left in 11 s.
 HOLD_GAIN, HOLD_DEADZONE = 3.0, 4.0
-# IMU 90-degree turn in place (L2 / R2): raw turn = TURN_GAIN x degrees left to go,
-# between TURN_MIN and TURN_MAX; done within TURN_DONE_DEG.
-# Dec 12 (turn_right_imu): turning in place on the mats stopped at raw 26 (still
-# rotating at 28-30), so TURN_MIN is well above that. If the heading still stops
-# changing (a seam, the caster sideways), the command is raised by TURN_KICK every
-# TURN_STALL_S without progress, up to TURN_KICK_MAX extra.
-TURN_GAIN, TURN_MIN, TURN_MAX, TURN_DONE_DEG, TURN_TIMEOUT_S = 0.6, 32, 45, 2.0, 12.0
-TURN_STALL_S, TURN_KICK, TURN_KICK_MAX = 0.4, 4, 20
-TURN_OVERSHOOT_OK_DEG = 6.0   # went past the target by up to this: stop there (no swinging back)
+# IMU 90-degree turn in place (L2 / R2), controlled by ROTATION SPEED, not power.
+# Dec 12 turn_test: power 45 spun ~55 deg/s, but 32 crawled at 5-15 deg/s and stuck
+# (the mats need ~27+ just to keep turning), so a fixed power curve was jerky. Instead:
+# wanted speed = TURN_RATE_GAIN x degrees to go, between TURN_RATE_MIN and
+# TURN_RATE_MAX (deg/s); power starts at TURN_POWER_START and is nudged each update
+# by TURN_POWER_GAIN x (wanted - measured speed), within TURN_POWER_MIN..MAX.
+# Done within TURN_DONE_DEG; a small overshoot (<= TURN_OVERSHOOT_OK_DEG) also ends it.
+TURN_RATE_MAX, TURN_RATE_MIN, TURN_RATE_GAIN = 45.0, 15.0, 2.2
+TURN_POWER_START, TURN_POWER_MIN, TURN_POWER_MAX, TURN_POWER_GAIN = 38.0, 26.0, 60.0, 0.12
+TURN_DONE_DEG, TURN_OVERSHOOT_OK_DEG, TURN_TIMEOUT_S = 2.0, 6.0, 12.0
+TURN_RATE_WINDOW_S = 0.15
 
 
-def turn_command(to_go_deg, kick=0):
-    """Raw Sabertooth turn for an in-place turn with to_go_deg left (+ = right).
+class RateTurn:
+    """In-place turn to a heading target by rotation speed (headings in degrees, + = right)."""
 
-    Sabertooth turn is reversed (as in hold_turn): a right turn is a negative raw command.
-    """
-    magnitude = max(TURN_MIN, min(TURN_MAX, TURN_GAIN * abs(to_go_deg))) + kick
-    return -round(math.copysign(magnitude, to_go_deg))
+    def __init__(self, target, now):
+        self.target, self.start = target, now
+        self.power = TURN_POWER_START
+        self.history = []          # (time, heading)
+        self.sign = None
 
+    def to_go(self, heading):
+        return (self.target - heading + 180) % 360 - 180
 
-def hold_turn(error_deg, max_turn):
-    """Raw Sabertooth turn that steers back toward the held heading.
-
-    error_deg = heading - held heading (IMU: right positive). Turned left (negative
-    error) asks for a physical right turn, which is a negative raw command.
-    """
-    physical = max(-max_turn, min(max_turn, HOLD_GAIN * -error_deg))
-    if abs(physical) < 0.5:
-        return 0
-    span = max_turn - HOLD_DEADZONE
-    physical = math.copysign(HOLD_DEADZONE + abs(physical) * span / max_turn, physical)
-    return -round(physical)
+    def update(self, heading, now):
+        """(raw Sabertooth turn, done, to_go). Sabertooth turn is reversed: right = negative."""
+        to_go = self.to_go(heading)
+        if self.sign is None:
+            self.sign = 1 if to_go > 0 else -1
+        overshot = to_go * self.sign < 0 and abs(to_go) <= TURN_OVERSHOOT_OK_DEG
+        if abs(to_go) <= TURN_DONE_DEG or overshot or now - self.start > TURN_TIMEOUT_S:
+            return 0, True, to_go
+        self.history = [(t, h) for t, h in self.history if now - t <= TURN_RATE_WINDOW_S] + [(now, heading)]
+        wanted = max(TURN_RATE_MIN, min(TURN_RATE_MAX, TURN_RATE_GAIN * abs(to_go)))
+        if len(self.history) >= 2 and self.history[-1][0] - self.history[0][0] > 0.03:
+            (t0, h0), (t1, h1) = self.history[0], self.history[-1]
+            turned = ((h1 - h0 + 180) % 360 - 180) * (1 if to_go > 0 else -1)   # toward the target
+            rate = turned / (t1 - t0)
+            self.power = max(TURN_POWER_MIN, min(TURN_POWER_MAX,
+                                                 self.power + TURN_POWER_GAIN * (wanted - rate)))
+        return -round(math.copysign(self.power, to_go)), False, to_go
 
 
 def open_writer(cv2, path, fps, size):
@@ -309,10 +319,9 @@ def main():
                 if now_heading is not None:
                     base = next_hold if next_hold is not None else now_heading
                     now_t = time.monotonic()
-                    turn = {"target": base + (90.0 if R2 in pressed else -90.0), "start": now_t,
-                            "best": None, "progress_t": now_t, "kick": 0}
+                    turn = RateTurn(base + (90.0 if R2 in pressed else -90.0), now_t)
                     print(f"  turning {'RIGHT' if R2 in pressed else 'LEFT'} 90 deg on the IMU "
-                          f"(from {now_heading:+.1f} to {turn['target']:+.1f})")
+                          f"(from {now_heading:+.1f} to {turn.target:+.1f})")
             if turn is not None and (steering or R1 in held):
                 print("  turn cancelled")
                 turn = None
@@ -322,27 +331,21 @@ def main():
             last_motor = now
             if turn is not None:
                 heading = fresh_heading()
-                to_go = None if heading is None else (turn["target"] - heading + 180) % 360 - 180
-                overshot = (to_go is not None and turn.get("sign") is not None
-                            and to_go * turn["sign"] < 0 and abs(to_go) <= TURN_OVERSHOOT_OK_DEG)
-                if to_go is not None and turn.get("sign") is None:
-                    turn["sign"] = 1 if to_go > 0 else -1
-                if (to_go is None or abs(to_go) <= TURN_DONE_DEG or overshot
-                        or now - turn["start"] > TURN_TIMEOUT_S):
-                    print("  turn done" + (f": {to_go:+.1f} deg off" if to_go is not None else " (no IMU)")
-                          + (" (timed out)" if now - turn["start"] > TURN_TIMEOUT_S else ""))
-                    next_hold, turn = turn["target"], None
+                if heading is None:
+                    print("  turn stopped: no IMU heading")
+                    turn, command = None, (0, 0)
+                    saber.stop()
+                    return
+                raw, done, to_go = turn.update(heading, now)
+                if done:
+                    timed_out = now - turn.start > TURN_TIMEOUT_S
+                    print(f"  turn done: {to_go:+.1f} deg off in {now - turn.start:.1f} s"
+                          + (" (timed out)" if timed_out else ""))
+                    next_hold, turn = turn.target, None
                     command = (0, 0)
                     saber.stop()
                     return
-                # Stall kick: more power while the heading isn't getting closer.
-                if turn["best"] is None or abs(to_go) < turn["best"] - 0.5:
-                    turn["best"], turn["progress_t"] = abs(to_go), now
-                elif now - turn["progress_t"] > TURN_STALL_S and turn["kick"] < TURN_KICK_MAX:
-                    turn["kick"] += TURN_KICK
-                    turn["progress_t"] = now
-                    print(f"  turn stalled at {to_go:+.1f} deg to go: +{turn['kick']} power")
-                command = (0, turn_command(to_go, turn["kick"]))
+                command = (0, raw)
                 saber.drive(*command)
                 return
             creeping = R1 in held
