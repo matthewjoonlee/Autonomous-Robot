@@ -56,16 +56,22 @@ MIN_SPEED, MIN_TURN = 22, 8
 # (Sabertooth turn is reversed). Without it the robot drifted ~4 deg left in 11 s.
 HOLD_GAIN, HOLD_DEADZONE = 3.0, 4.0
 # IMU 90-degree turn in place (L2 / R2): raw turn = TURN_GAIN x degrees left to go,
-# between TURN_MIN (still rotates) and TURN_MAX; done within TURN_DONE_DEG.
-TURN_GAIN, TURN_MIN, TURN_MAX, TURN_DONE_DEG, TURN_TIMEOUT_S = 0.5, 12, 30, 2.0, 10.0
+# between TURN_MIN and TURN_MAX; done within TURN_DONE_DEG.
+# Dec 12 (turn_right_imu): turning in place on the mats stopped at raw 26 (still
+# rotating at 28-30), so TURN_MIN is well above that. If the heading still stops
+# changing (a seam, the caster sideways), the command is raised by TURN_KICK every
+# TURN_STALL_S without progress, up to TURN_KICK_MAX extra.
+TURN_GAIN, TURN_MIN, TURN_MAX, TURN_DONE_DEG, TURN_TIMEOUT_S = 0.6, 32, 45, 2.0, 12.0
+TURN_STALL_S, TURN_KICK, TURN_KICK_MAX = 0.4, 4, 20
+TURN_OVERSHOOT_OK_DEG = 6.0   # went past the target by up to this: stop there (no swinging back)
 
 
-def turn_command(to_go_deg):
+def turn_command(to_go_deg, kick=0):
     """Raw Sabertooth turn for an in-place turn with to_go_deg left (+ = right).
 
     Sabertooth turn is reversed (as in hold_turn): a right turn is a negative raw command.
     """
-    magnitude = max(TURN_MIN, min(TURN_MAX, TURN_GAIN * abs(to_go_deg)))
+    magnitude = max(TURN_MIN, min(TURN_MAX, TURN_GAIN * abs(to_go_deg))) + kick
     return -round(math.copysign(magnitude, to_go_deg))
 
 
@@ -302,7 +308,9 @@ def main():
                 now_heading = fresh_heading()
                 if now_heading is not None:
                     base = next_hold if next_hold is not None else now_heading
-                    turn = {"target": base + (90.0 if R2 in pressed else -90.0), "start": time.monotonic()}
+                    now_t = time.monotonic()
+                    turn = {"target": base + (90.0 if R2 in pressed else -90.0), "start": now_t,
+                            "best": None, "progress_t": now_t, "kick": 0}
                     print(f"  turning {'RIGHT' if R2 in pressed else 'LEFT'} 90 deg on the IMU "
                           f"(from {now_heading:+.1f} to {turn['target']:+.1f})")
             if turn is not None and (steering or R1 in held):
@@ -315,14 +323,26 @@ def main():
             if turn is not None:
                 heading = fresh_heading()
                 to_go = None if heading is None else (turn["target"] - heading + 180) % 360 - 180
-                if to_go is None or abs(to_go) <= TURN_DONE_DEG or now - turn["start"] > TURN_TIMEOUT_S:
+                overshot = (to_go is not None and turn.get("sign") is not None
+                            and to_go * turn["sign"] < 0 and abs(to_go) <= TURN_OVERSHOOT_OK_DEG)
+                if to_go is not None and turn.get("sign") is None:
+                    turn["sign"] = 1 if to_go > 0 else -1
+                if (to_go is None or abs(to_go) <= TURN_DONE_DEG or overshot
+                        or now - turn["start"] > TURN_TIMEOUT_S):
                     print("  turn done" + (f": {to_go:+.1f} deg off" if to_go is not None else " (no IMU)")
                           + (" (timed out)" if now - turn["start"] > TURN_TIMEOUT_S else ""))
                     next_hold, turn = turn["target"], None
                     command = (0, 0)
                     saber.stop()
                     return
-                command = (0, turn_command(to_go))
+                # Stall kick: more power while the heading isn't getting closer.
+                if turn["best"] is None or abs(to_go) < turn["best"] - 0.5:
+                    turn["best"], turn["progress_t"] = abs(to_go), now
+                elif now - turn["progress_t"] > TURN_STALL_S and turn["kick"] < TURN_KICK_MAX:
+                    turn["kick"] += TURN_KICK
+                    turn["progress_t"] = now
+                    print(f"  turn stalled at {to_go:+.1f} deg to go: +{turn['kick']} power")
+                command = (0, turn_command(to_go, turn["kick"]))
                 saber.drive(*command)
                 return
             creeping = R1 in held
