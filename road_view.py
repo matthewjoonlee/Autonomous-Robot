@@ -142,8 +142,9 @@ class CrossRoad:
         if not dashes:
             return None
         d = np.array(dashes)
-        x = float(np.median(d[:, 0]))
-        d = d[np.abs(d[:, 0] - x) < 2.0]          # dashes on one line across the road
+        # The dashes lying on one line across the road: the biggest group within 2 in.
+        groups = [np.abs(d[:, 0] - x) < 2.0 for x in d[:, 0]]
+        d = d[max(groups, key=lambda g: g.sum())]
         return {"x_in": float(np.median(d[:, 0])), "dashes": int(len(d)),
                 "left": bool((d[:, 1] > 3).any()), "right": bool((d[:, 1] < -3).any())}
 
