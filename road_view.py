@@ -149,6 +149,70 @@ class CrossRoad:
                 "left": bool((d[:, 1] > 3).any()), "right": bool((d[:, 1] < -3).any())}
 
 
+# ------------------------------------------------------------------ black mat (end of course)
+
+class EndMat:
+    """The black exit mat ahead: a dark area across the WHOLE view, deep, no paint.
+
+    Road and mat are both dark, but a road has grass (or floor) beside it and yellow
+    dashes in it; the mat is dark edge to edge (+/- y_half) for many inches with no
+    dashes. A 4-way cross road is dark edge to edge too, but only ~12.6 in deep and
+    painted, so the mat needs MIN_DEPTH_IN of unbroken dark rows and almost no yellow.
+    Returns the mat's near edge, inches ahead of the bumper (0 when under the bumper).
+    """
+
+    MIN_DEPTH_IN = 16.0
+    ROW_DARK = 0.85          # a "mat row": this share of the row is dark
+    MAX_YELLOW = 0.003       # share of yellow pixels allowed in the mat area
+
+    def __init__(self, calibrations=None, x_range=(0.0, 48.0), y_half=15.0, px_per_in=4):
+        calibrations = calibrations or [cc.load("usb"), cc.load("front")]
+        self.scale = px_per_in
+        self.view = cc.BirdEye(calibrations, x_range=x_range, y_range=(-y_half, y_half),
+                               px_per_in=px_per_in)
+        self.valid = self.view.owner >= 0
+
+    def measure(self, near, front):
+        """{"near_in", "depth_in", "rows"} or None."""
+        import cv2
+        top = self.view.render([near, front], grid_in=0)
+        hsv = cv2.cvtColor(top, cv2.COLOR_BGR2HSV)
+        value = hsv[..., 2]
+        # Dark = mat or road. An automatic split fails once the view is nearly all mat
+        # (it splits the mat itself), so each camera has a floor: Dec 12 lab, mat/road
+        # 84-118 (front) and 45-67 (top camera), grass and floor 150+.
+        samples = np.minimum(value[self.valid], 200).astype(np.uint8).reshape(-1, 1)
+        otsu, _ = cv2.threshold(samples, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        near_cam = self.view.owner == 0
+        threshold = np.where(near_cam, min(max(otsu, 110), 140), min(max(otsu, 135), 145))
+        dark = self.valid & (value <= threshold)
+        yellow = self.valid & (hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 40) & (value >= 120)
+        counted = self.valid.sum(axis=1)
+        usable = counted >= 0.6 * self.valid.shape[1]          # rows the cameras see most of
+        share = np.where(usable, dark.sum(axis=1) / np.maximum(counted, 1), 0.0)
+        mat_rows = usable & (share >= self.ROW_DARK)
+        # Longest run of mat rows (rows go from far, row 0, to near).
+        best, start = None, None
+        for row, is_mat in enumerate(list(mat_rows) + [False]):
+            if is_mat and start is None:
+                start = row
+            elif not is_mat and start is not None:
+                if best is None or row - start > best[1] - best[0]:
+                    best = (start, row)
+                start = None
+        if best is None:
+            return None
+        depth = (best[1] - best[0]) / self.scale
+        if depth < self.MIN_DEPTH_IN:
+            return None
+        if yellow[best[0]:best[1]].sum() > self.MAX_YELLOW * self.valid[best[0]:best[1]].sum():
+            return None
+        near_in = float(self.view.row_to_x(best[1]))
+        # Seen right down to the bottom of the usable view: the edge is under the robot.
+        bottom = int(np.flatnonzero(usable)[-1]) + 1 if usable.any() else best[1]
+        return {"near_in": 0.0 if best[1] >= bottom else near_in, "depth_in": float(depth)}
+
+
 # ------------------------------------------------------------------ recordings
 
 def read_recording(folder):
