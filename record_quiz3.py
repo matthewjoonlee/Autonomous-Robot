@@ -4,8 +4,10 @@ Drive with the PS4/PS5 controller (recommended):
     python record_quiz3.py --label four_way --drive
 
   Left stick     drive normally (to get to the start; capped at --manual-max)
-  hold R1 / R2   creep forward at the fixed --speed; the IMU holds the heading you had
+  hold R1        creep forward at the fixed --speed; the IMU holds the heading you had
                  when you pressed it (left stick steers; the new direction is then held)
+  L2 / R2        turn 90 deg LEFT / RIGHT in place on the IMU (press once; any stick
+                 push or Circle cancels). The next R1 creep holds the new heading.
   Cross (X)      START recording; after that, mark the next tape distance from --marks
   Triangle       skip the next distance in --marks (if you missed that tape mark)
   Square         unlabeled mark
@@ -41,7 +43,7 @@ import time
 from capture_quiz3 import HUNG, open_side, read_heading, slug, with_timeout
 
 # Button numbers as in ps5_controller.py (same for PS4 controllers on the Pi).
-CROSS, CIRCLE, TRIANGLE, SQUARE, R1, R2 = 0, 1, 2, 3, 5, 7
+CROSS, CIRCLE, TRIANGLE, SQUARE, R1, L2, R2 = 0, 1, 2, 3, 5, 6, 7
 DEFAULT_MARKS = "36,-12"
 FRONT_TO_CENTER_IN = 36 / 2.54 / 2   # front edge to body middle (36 cm body)
 MOTOR_INTERVAL = 0.04  # seconds between motor commands (auto-stop is 200 ms)
@@ -53,6 +55,18 @@ MIN_SPEED, MIN_TURN = 22, 8
 # gain * (held - heading), lifted past the ~4-unit motor dead zone, sent negated
 # (Sabertooth turn is reversed). Without it the robot drifted ~4 deg left in 11 s.
 HOLD_GAIN, HOLD_DEADZONE = 3.0, 4.0
+# IMU 90-degree turn in place (L2 / R2): raw turn = TURN_GAIN x degrees left to go,
+# between TURN_MIN (still rotates) and TURN_MAX; done within TURN_DONE_DEG.
+TURN_GAIN, TURN_MIN, TURN_MAX, TURN_DONE_DEG, TURN_TIMEOUT_S = 0.5, 12, 30, 2.0, 10.0
+
+
+def turn_command(to_go_deg):
+    """Raw Sabertooth turn for an in-place turn with to_go_deg left (+ = right).
+
+    Sabertooth turn is reversed (as in hold_turn): a right turn is a negative raw command.
+    """
+    magnitude = max(TURN_MIN, min(TURN_MAX, TURN_GAIN * abs(to_go_deg)))
+    return -round(math.copysign(magnitude, to_go_deg))
 
 
 def hold_turn(error_deg, max_turn):
@@ -161,7 +175,7 @@ def drive_command(held, stick, speed, max_turn, manual_max, deadzone=0.1, hold=0
         return round(magnitude if value > 0 else -magnitude)
 
     lx, ly = stick
-    if R1 in held or R2 in held:
+    if R1 in held:
         return speed, (-round(lx * max_turn) if abs(lx) >= deadzone else hold)
     return -shaped(ly, MIN_SPEED, manual_max), -shaped(lx, MIN_TURN, manual_max)
 
@@ -262,26 +276,68 @@ def main():
         last_motor = 0.0
         latest_heading = None  # degrees relative to the recording start; updated per frame
         held_heading = None
+        next_hold = None     # heading an L2/R2 turn ended on: the next creep holds it
+        turn = None          # active L2/R2 turn: {"target", "start"}
+        heading_zero = None  # IMU reading at the start of recording (set below)
 
-        def update_motors(held=frozenset(), stick=(0.0, 0.0)):
+        def fresh_heading():
+            if imu is None or heading_zero is None:
+                return latest_heading
+            try:
+                value = with_timeout(lambda: read_heading(imu, tries=1), 0.2)
+            except TimeoutError:
+                return latest_heading
+            if value is None:
+                return latest_heading
+            from test_imu import signed_delta
+            return signed_delta(value, heading_zero, imu.SIGN)
+
+        def update_motors(held=frozenset(), stick=(0.0, 0.0), pressed=frozenset()):
             """Send the controller's drive command at most every MOTOR_INTERVAL."""
-            nonlocal command, last_motor, held_heading
+            nonlocal command, last_motor, held_heading, next_hold, turn
             if saber is None:
                 return
+            steering = abs(stick[0]) >= 0.1 or abs(stick[1]) >= 0.1
+            if (L2 in pressed or R2 in pressed) and heading_zero is not None:
+                now_heading = fresh_heading()
+                if now_heading is not None:
+                    base = next_hold if next_hold is not None else now_heading
+                    turn = {"target": base + (90.0 if R2 in pressed else -90.0), "start": time.monotonic()}
+                    print(f"  turning {'RIGHT' if R2 in pressed else 'LEFT'} 90 deg on the IMU "
+                          f"(from {now_heading:+.1f} to {turn['target']:+.1f})")
+            if turn is not None and (steering or R1 in held):
+                print("  turn cancelled")
+                turn = None
             now = time.monotonic()
             if now - last_motor < MOTOR_INTERVAL:
                 return
             last_motor = now
-            creeping = R1 in held or R2 in held
+            if turn is not None:
+                heading = fresh_heading()
+                to_go = None if heading is None else (turn["target"] - heading + 180) % 360 - 180
+                if to_go is None or abs(to_go) <= TURN_DONE_DEG or now - turn["start"] > TURN_TIMEOUT_S:
+                    print("  turn done" + (f": {to_go:+.1f} deg off" if to_go is not None else " (no IMU)")
+                          + (" (timed out)" if now - turn["start"] > TURN_TIMEOUT_S else ""))
+                    next_hold, turn = turn["target"], None
+                    command = (0, 0)
+                    saber.stop()
+                    return
+                command = (0, turn_command(to_go))
+                saber.drive(*command)
+                return
+            creeping = R1 in held
             steering = abs(stick[0]) >= 0.1
             hold = 0
             if creeping and not steering and latest_heading is not None and not args.no_hold:
                 if held_heading is None:
-                    held_heading = latest_heading
+                    held_heading = next_hold if next_hold is not None else latest_heading
+                    next_hold = None
                 error = (latest_heading - held_heading + 180) % 360 - 180
                 hold = hold_turn(error, args.max_turn)
             else:
                 held_heading = None  # re-captured when creeping straight again
+                if creeping and steering:
+                    next_hold = None  # steered by hand: hold the new direction instead
             new = drive_command(held, stick, args.speed, args.max_turn, args.manual_max, hold=hold)
             if new[0] != command[0]:
                 print(f"  motors: speed {new[0]:+d}"
@@ -332,6 +388,7 @@ def main():
             mark_csv = csv.writer(mark_log)
             mark_csv.writerow(["time_s", "frame", "distance_in", "text"])
             reference = read_heading(imu)  # heading 0 = direction at the start of recording
+            heading_zero = reference
             start = time.monotonic()
             next_frame = start
             last_report = start
@@ -379,7 +436,7 @@ def main():
                               + (f"; next is {upcoming[0]:g}" if upcoming else ""))
                     if SQUARE in pressed:
                         add_mark(elapsed, "", "")
-                    update_motors(set() if stop else held, stick)
+                    update_motors(set() if stop else held, stick, set() if stop else pressed)
                 if stop:
                     break
                 if now < next_frame:
