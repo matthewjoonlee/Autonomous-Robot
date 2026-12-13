@@ -69,7 +69,7 @@ class Settings:
     continue_margin_in: float = 2.0
     mat_stop_in: float = 18.0     # drive this far past the mat's near edge (robot 14 in long)
     after_intersection_in: float = 24.0   # one-intersection mode: drive on, then stop
-    lane_lost_s: float = 1.5
+    lane_lost_s: float = 2.5      # no good lane reading this long: stop
     stale_s: float = 1.0          # perception older than this: stop
     max_off_road_deg: float = 50.0
     speed_table: dict = field(default_factory=lambda: {22: 4.6})   # in/s, Dec 12 lab
@@ -194,31 +194,101 @@ def fuse_lane(usb, front, max_disagree_in=2.0):
 
 
 class Lane:
-    """Road direction in IMU terms, and the latest offset from the lane center."""
+    """Road direction in IMU terms, and where the lane center is.
 
-    def __init__(self):
+    Each camera's reading is checked against what the IMU and odometer predict before
+    it is used. Dec 13 push tests: rotated 25+ deg the cameras see one edge only, and
+    it was sometimes taken for the wrong side (center off by a road width) or was the
+    edge of the floor; those readings made the steering flip from full left to full
+    right. Accepted: both edges (their width already checked), or one edge whose
+    center (read as the left, or as the right edge) is within GATE_IN of the
+    prediction. The road direction must agree within GATE_DEG. Rejected one-edge
+    readings that agree with each other REANCHOR times in a row are accepted (the
+    robot was shoved sideways). Between readings, and to cover the ~0.1 s vision
+    delay, the center is dead-reckoned: the robot pivots on its drive axle AXLE_IN
+    behind the bumper, where the offset is measured.
+    """
+
+    GATE_DEG = 12.0
+    GATE_IN = 3.0
+    REANCHOR = 4
+
+    def __init__(self, width_in=12.0):
+        self.width = width_in
         self.road_dir = None     # IMU heading that points along the road
-        self.center_in = None
+        self.center_in = None    # last accepted reading: road center left of the bumper
+        self.axle_in = None      # road center left of the drive axle (dead-reckoned)
+        self.distance = None
         self.seen_t = None
-
-    def observe(self, reading, heading, t):
-        if reading is None or heading is None:
-            return
-        measured = heading - reading["heading_deg"]   # road_view: + = road turns off left
-        if self.road_dir is None:
-            self.road_dir = measured
-        else:
-            error = (measured - self.road_dir + 180) % 360 - 180
-            if abs(error) > 25:            # not this road (wrong edge, a branch): ignore
-                return
-            self.road_dir += 0.3 * error
-        self.center_in = reading["center_in"]
-        self.seen_t = t
+        self.pending = []        # recent rejected one-edge centers
 
     def heading_rel(self, heading):
         if self.road_dir is None or heading is None:
             return None
         return (heading - self.road_dir + 180) % 360 - 180
+
+    def reset_center(self):
+        """Forget where the center was (after a turn: a new road)."""
+        self.center_in = self.axle_in = None
+        self.pending = []
+
+    def advance(self, distance, heading):
+        """Dead reckoning: driving forward at heading_rel moves the robot sideways."""
+        rel = self.heading_rel(heading)
+        if self.distance is not None and self.axle_in is not None and rel is not None:
+            self.axle_in += (distance - self.distance) * math.sin(math.radians(rel))
+        self.distance = distance
+
+    def predict(self, heading):
+        """Road center left of the bumper now, or None."""
+        rel = self.heading_rel(heading)
+        if self.axle_in is None or rel is None:
+            return None
+        return self.axle_in + AXLE_IN * math.sin(math.radians(rel))
+
+    def observe(self, usb, front, heading, t):
+        """Readings from both cameras taken at time t, with the heading at that time."""
+        if heading is None or (usb is None and front is None):
+            return
+        if self.road_dir is None:                    # the first reading: nothing to check against
+            first = fuse_lane(usb, front)
+            self.road_dir = heading - first["heading_deg"]
+            self._accept(first["center_in"], heading, t)
+            return
+        accepted, candidates = [], []
+        pred = self.predict(heading)
+        for reading in (usb, front):
+            if reading is None:
+                continue
+            road_dir = heading - reading["heading_deg"]   # road_view: + = road turns off left
+            if abs((road_dir - self.road_dir + 180) % 360 - 180) > self.GATE_DEG:
+                continue                                  # not this road's direction
+            c = reading["center_in"]
+            if pred is None or reading.get("edges") == "both":
+                accepted.append((c, road_dir))
+                continue
+            best = min((c, c + self.width, c - self.width), key=lambda v: abs(v - pred))
+            (accepted if abs(best - pred) <= self.GATE_IN else candidates).append((best, road_dir))
+        if not accepted and candidates:
+            self.pending = (self.pending + [candidates[0]])[-self.REANCHOR:]
+            values = [c for c, _ in self.pending]
+            if len(values) == self.REANCHOR and max(values) - min(values) <= 2.0:
+                accepted = [self.pending[-1]]
+        if not accepted:
+            return
+        self.pending = []
+        if len(accepted) == 2 and abs(accepted[0][0] - accepted[1][0]) <= 2.0:
+            center = (accepted[0][0] + accepted[1][0]) / 2
+            road_dir = (accepted[0][1] + accepted[1][1]) / 2
+        else:
+            center, road_dir = accepted[0]                # the top camera first
+        self.road_dir += 0.3 * ((road_dir - self.road_dir + 180) % 360 - 180)
+        self._accept(center, heading, t)
+
+    def _accept(self, center, heading, t):
+        self.center_in = center
+        self.axle_in = center - AXLE_IN * math.sin(math.radians(self.heading_rel(heading)))
+        self.seen_t = t
 
 
 # ------------------------------------------------------------------ the controller
@@ -241,6 +311,7 @@ class Course:
         self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=16.0)
         self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0)
         self.mat_seen = 0
+        self.headings = []         # (time, heading), recent
         self.last_t = None
         self.last_frame = None
         self.perception_t = None
@@ -295,6 +366,14 @@ class Course:
         self.turn = None
 
     # ---------------------------------------------------------- perception
+    def _heading_at(self, t):
+        """IMU heading when a frame was taken (vision results arrive ~0.1 s later; a
+        pushed robot turns 60 deg/s, so the heading on arrival can be 6+ deg off)."""
+        before = [h for ht, h in self.headings if ht <= t]
+        if before:
+            return before[-1]
+        return self.headings[0][1] if self.headings else None
+
     def _perceive(self, road, heading, t, command):
         if not road or road.get("frame_id") == self.last_frame or "error" in road:
             return
@@ -302,7 +381,7 @@ class Course:
         self.perception_t = t
         rt = road.get("timestamp", t)
         if not self._lane_suspended():
-            self.lane.observe(fuse_lane(road.get("lane_usb"), road.get("lane_front")), heading, rt)
+            self.lane.observe(road.get("lane_usb"), road.get("lane_front"), self._heading_at(rt), rt)
         cross = road.get("cross")
         self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command)
         if cross and self.cross.locked:
@@ -339,6 +418,9 @@ class Course:
         if self.last_t is not None:
             self.odo.advance(applied[0], max(0.0, t - self.last_t))
         self.last_t = t
+        if heading is not None:
+            self.headings = (self.headings + [(t, heading)])[-40:]
+        self.lane.advance(self.odo.distance, heading)
         self._perceive(road, heading, t, applied[0])
         self._sign(sign_label, t)
         if self.state in ("idle", "stopped", "complete"):
@@ -355,7 +437,7 @@ class Course:
             raw, done, _ = self.turn.update(heading, t)
             if done:
                 self.lane.road_dir = self.turn.target
-                self.lane.center_in = None
+                self.lane.reset_center()
                 self.turn = None
                 self.state = "driving"
                 self.inter["turned_at"] = self.odo.distance
@@ -409,14 +491,17 @@ class Course:
         if abs(rel) > self.s.max_off_road_deg and not self._lane_suspended():
             self.stop("Off course. Stopping.")
             return 0
-        fresh = self.lane.seen_t is not None and t - self.lane.seen_t <= 0.5
-        if self._lane_suspended() or not fresh or self.lane.center_in is None:
-            if (not self._lane_suspended() and self.lane.seen_t is not None
-                    and t - self.lane.seen_t > self.s.lane_lost_s):
-                self.stop("Lane lost. Stopping.")
-                return 0
+        if self._lane_suspended():
             return hold_turn(rel, self.s.max_turn)      # hold the road direction
-        turn, _ = lane_turn(self.lane.center_in, rel, self.s.max_turn, self.s.lane_gain, self.s.lane_max_target)
+        if self.lane.seen_t is not None and t - self.lane.seen_t > self.s.lane_lost_s:
+            self.stop("Lane lost. Stopping.")
+            return 0
+        # Where the center is NOW: the last good reading, carried forward by heading
+        # and distance (covers the vision delay and readings rejected after a push).
+        center = self.lane.predict(heading)
+        if center is None:
+            return hold_turn(rel, self.s.max_turn)
+        turn, _ = lane_turn(center, rel, self.s.max_turn, self.s.lane_gain, self.s.lane_max_target)
         self._recovery_words(t)
         return turn
 

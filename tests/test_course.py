@@ -2,7 +2,9 @@
 
 import unittest
 
-from course import AXLE_IN, Course
+import math
+
+from course import AXLE_IN, Course, Lane
 
 
 class Robot:
@@ -114,6 +116,36 @@ class CourseTest(unittest.TestCase):
         course.update(0.2, 0.0, (24, 0), None)
         course.update(1.5, 0.0, (24, 0), None)
         self.assertEqual(course.state, "stopped")
+
+
+class LaneTest(unittest.TestCase):
+    """Dec 13 push test: rotated 30 deg, one edge seen, taken for the wrong side."""
+
+    def setUp(self):
+        self.lane = Lane()
+        self.lane.observe({"center_in": 0.0, "heading_deg": 0.0, "edges": "both"}, None, 0.0, 0.0)
+        self.true_center = AXLE_IN * math.sin(math.radians(-30))   # pushed 30 deg left about the axle
+
+    def test_prediction_follows_rotation(self):
+        self.assertAlmostEqual(self.lane.predict(-30.0), self.true_center, places=6)
+
+    def test_wrong_side_edge_is_corrected(self):
+        wrong = {"center_in": self.true_center + 12.0, "heading_deg": -30.0, "edges": "left"}
+        self.lane.observe(wrong, None, -30.0, 0.1)
+        self.assertAlmostEqual(self.lane.center_in, self.true_center, places=6)
+
+    def test_floor_edge_is_rejected(self):
+        self.lane.observe({"center_in": 15.7, "heading_deg": -30.0, "edges": "right"}, None, -30.0, 0.1)
+        self.assertEqual(self.lane.seen_t, 0.0)
+
+    def test_wrong_direction_is_rejected(self):
+        self.lane.observe({"center_in": self.true_center, "heading_deg": 2.7, "edges": "right"}, None, -30.0, 0.1)
+        self.assertEqual(self.lane.seen_t, 0.0)
+
+    def test_driving_at_an_angle_moves_the_center(self):
+        self.lane.advance(0.0, -30.0)
+        self.lane.advance(10.0, -30.0)      # 10 in forward, pointing 30 deg left of the road
+        self.assertAlmostEqual(self.lane.predict(-30.0), self.true_center - 5.0, places=6)
 
 
 if __name__ == "__main__":
