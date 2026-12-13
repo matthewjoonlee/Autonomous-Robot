@@ -351,7 +351,7 @@ def main(argv=None):
     parser.add_argument("--max-turn", type=int, default=20, help="steering limit while driving")
     parser.add_argument("--lane-gain", type=float, default=Settings.lane_gain,
                         help="degrees of aim per inch off center (higher = centers faster, may weave)")
-    parser.add_argument("--trim-in", type=float, default=0.0,
+    parser.add_argument("--trim-in", type=float, default=Settings.center_trim_in,
                         help="inches the robot sits LEFT of center when the screen says centered")
     parser.add_argument("--pause-s", type=float, default=4.0, help="PAUSE sign stop (judged 3-5 s)")
     parser.add_argument("--fps", type=float, default=10.0)

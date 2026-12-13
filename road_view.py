@@ -185,7 +185,12 @@ class EndMat:
         otsu, _ = cv2.threshold(samples, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
         near_cam = self.view.owner == 0
         threshold = np.where(near_cam, min(max(otsu, 110), 140), min(max(otsu, 135), 145))
-        dark = self.valid & (value <= threshold)
+        # Dec 13 lab: the front camera saw the mat at brightness 140-155 (above the
+        # floor), and lost it from 27 in out. Mat and road are blue-grey (hue ~100),
+        # grass is green (~37) and the floor beige, so blue-grey also counts as dark.
+        hue, sat = hsv[..., 0], hsv[..., 1]
+        blue_grey = (hue >= 85) & (hue <= 130) & (sat >= 35) & (value <= 175)
+        dark = self.valid & ((value <= threshold) | blue_grey)
         yellow = self.valid & (hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 40) & (value >= 120)
         counted = self.valid.sum(axis=1)
         usable = counted >= 0.6 * self.valid.shape[1]          # rows the cameras see most of

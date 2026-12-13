@@ -62,7 +62,8 @@ class Settings:
                                   # (slow last inch); model: 10 reaches 0.5 in ~40% sooner
     lane_max_target: float = 25.0
     lane_min_command: int = 7     # small corrections at least this (motor dead zone ~5)
-    center_trim_in: float = 0.0   # robot looks this far LEFT of center when the cameras say centered
+    center_trim_in: float = 0.6   # robot looks this far LEFT of center when the cameras say centered
+                                  # (Dec 13 lab: 1/2-3/4 in, after that day's session check)
     read_in: float = 40.0
     pause_zone_in: float = 16.0
     pause_stop_in: float = 11.0
@@ -70,6 +71,7 @@ class Settings:
     sign_wait_s: float = 3.0      # no sign yet at the pause line: wait this long, then straight
     exit_after_turn_in: float = 8.0
     continue_margin_in: float = 2.0
+    mat_hold_in: float = 20.0     # mat this close: stop reading the lane, hold the heading
     mat_stop_in: float = 18.0     # drive this far past the mat's near edge (robot 14 in long)
     after_intersection_in: float = 24.0   # one-intersection mode: drive on, then stop
     lane_lost_s: float = 2.5      # no good lane reading this long: stop
@@ -118,8 +120,9 @@ class EdgeTracker:
     command also measure that command's speed.
     """
 
-    def __init__(self, confirm=3, gate=3.0, min_x=None, max_x=None):
+    def __init__(self, confirm=3, gate=3.0, min_x=None, max_x=None, nearer_ok=False):
         self.confirm, self.gate, self.min_x, self.max_x = confirm, gate, min_x, max_x
+        self.nearer_ok = nearer_ok   # follow agreeing readings that put the line nearer, however far off
         self.reset()
 
     def reset(self):
@@ -158,7 +161,7 @@ class EdgeTracker:
             self.rejects = [r for r in self.rejects if t - r[0] <= 1.0] + [(t, value)]
             # Five agreeing readings a little off: the odometry drifted, follow them. Far
             # off (> 10 in) is another line (the next intersection), never this one.
-            if (len(self.rejects) >= 5 and abs(error) < 10.0
+            if (len(self.rejects) >= 5 and (abs(error) < 10.0 or (self.nearer_ok and error < 0))
                     and max(v for _, v in self.rejects) - min(v for _, v in self.rejects) < 2.0):
                 self.anchor = sum(v for _, v in self.rejects) / len(self.rejects)   # odometry was off
                 self.rejects = []
@@ -313,7 +316,7 @@ class Course:
         # First lock only from 16+ in: real cross roads are first seen 40-48 in out; a
         # steady false reading near the cameras' seam (~11.7 in) must not start one.
         self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=16.0)
-        self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0)
+        self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0, nearer_ok=True)   # nearer: stop sooner, never later
         self.mat_seen = 0
         self.headings = []         # (time, heading), recent
         self.last_t = None
@@ -403,8 +406,11 @@ class Course:
     def _lane_suspended(self):
         if self.inter and self.inter.get("entered") and not self.inter.get("continued"):
             return True
+        # The mat enters the top camera's view at ~16 in and its edge spoils the lane
+        # readings (Dec 13: jumps of ~1 in, full-lock steering). Drive the last part
+        # straight on the IMU.
         E = self.mat.distance(self.odo)
-        return E is not None and E < 10.0
+        return E is not None and E < self.s.mat_hold_in
 
     # ---------------------------------------------------------- sign
     def _sign(self, label, t):
