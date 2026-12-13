@@ -57,9 +57,12 @@ class Settings:
     lane_speed: int = 24          # forward command on open road
     slow_speed: int = 22          # forward command from "Read the sign" to "Continue travel"
     max_turn: int = 20            # steering limit while driving (raw; ~12 deg/s of turning at 20)
-    lane_gain: float = 5.0        # degrees of aim per inch off center (Dec 12 model: edge start
-                                  # within 1 in after ~3.8 ft, no overshoot; 2.5 took 5.3 ft)
-    lane_max_target: float = 20.0
+    lane_gain: float = 10.0       # degrees of aim per inch off center. Dec 13 runs at 5: edge
+                                  # start within 1 in after 1.5 ft but 0.5 in only after ~3 ft
+                                  # (slow last inch); model: 10 reaches 0.5 in ~40% sooner
+    lane_max_target: float = 25.0
+    lane_min_command: int = 7     # small corrections at least this (motor dead zone ~5)
+    center_trim_in: float = 0.0   # robot looks this far LEFT of center when the cameras say centered
     read_in: float = 40.0
     pause_zone_in: float = 16.0
     pause_stop_in: float = 11.0
@@ -213,8 +216,9 @@ class Lane:
     GATE_IN = 3.0
     REANCHOR = 4
 
-    def __init__(self, width_in=12.0):
+    def __init__(self, width_in=12.0, trim_in=0.0):
         self.width = width_in
+        self.trim = trim_in      # subtracted from every reading (camera zero vs robot middle)
         self.road_dir = None     # IMU heading that points along the road
         self.center_in = None    # last accepted reading: road center left of the bumper
         self.axle_in = None      # road center left of the drive axle (dead-reckoned)
@@ -253,7 +257,7 @@ class Lane:
         if self.road_dir is None:                    # the first reading: nothing to check against
             first = fuse_lane(usb, front)
             self.road_dir = heading - first["heading_deg"]
-            self._accept(first["center_in"], heading, t)
+            self._accept(first["center_in"] - self.trim, heading, t)
             return
         accepted, candidates = [], []
         pred = self.predict(heading)
@@ -263,7 +267,7 @@ class Lane:
             road_dir = heading - reading["heading_deg"]   # road_view: + = road turns off left
             if abs((road_dir - self.road_dir + 180) % 360 - 180) > self.GATE_DEG:
                 continue                                  # not this road's direction
-            c = reading["center_in"]
+            c = reading["center_in"] - self.trim
             if pred is None or reading.get("edges") == "both":
                 accepted.append((c, road_dir))
                 continue
@@ -305,7 +309,7 @@ class Course:
         self.phase = "idle"
         self.say = []
         self.message = ""
-        self.lane = Lane()
+        self.lane = Lane(trim_in=self.s.center_trim_in)
         # First lock only from 16+ in: real cross roads are first seen 40-48 in out; a
         # steady false reading near the cameras' seam (~11.7 in) must not start one.
         self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=16.0)
@@ -348,7 +352,7 @@ class Course:
     def start(self, t, heading):
         self.state, self.last_t = "driving", t
         self.start_t = self.perception_t = t
-        self.lane = Lane()
+        self.lane = Lane(trim_in=self.s.center_trim_in)
         self.cross.reset()
         self.mat.reset()
         self.inter = None
@@ -501,7 +505,8 @@ class Course:
         center = self.lane.predict(heading)
         if center is None:
             return hold_turn(rel, self.s.max_turn)
-        turn, _ = lane_turn(center, rel, self.s.max_turn, self.s.lane_gain, self.s.lane_max_target)
+        turn, _ = lane_turn(center, rel, self.s.max_turn, self.s.lane_gain, self.s.lane_max_target,
+                            self.s.lane_min_command)
         self._recovery_words(t)
         return turn
 

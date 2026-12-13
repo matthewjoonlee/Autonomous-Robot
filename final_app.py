@@ -106,7 +106,8 @@ class App:
         self.cameras, self.imu, self.saber = cameras, imu, saber
         self.speech, self.road_worker, self.sign_worker, self.recorder = speech, road, signs, recorder
         self.settings = Settings(lane_speed=args.speed, slow_speed=args.slow_speed, max_turn=args.max_turn,
-                                 pause_s=args.pause_s)
+                                 pause_s=args.pause_s, lane_gain=args.lane_gain,
+                                 center_trim_in=args.trim_in)
         self.mode = args.mode
         self.course = Course(self.mode, self.settings)
         self.frames = {"front": None, "usb": None}
@@ -348,6 +349,10 @@ def main(argv=None):
     parser.add_argument("--speed", type=int, default=24, help="forward command on open road")
     parser.add_argument("--slow-speed", type=int, default=22, help="forward command through intersections")
     parser.add_argument("--max-turn", type=int, default=20, help="steering limit while driving")
+    parser.add_argument("--lane-gain", type=float, default=Settings.lane_gain,
+                        help="degrees of aim per inch off center (higher = centers faster, may weave)")
+    parser.add_argument("--trim-in", type=float, default=0.0,
+                        help="inches the robot sits LEFT of center when the screen says centered")
     parser.add_argument("--pause-s", type=float, default=4.0, help="PAUSE sign stop (judged 3-5 s)")
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--volume", type=float, default=1.0)

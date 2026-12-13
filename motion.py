@@ -70,7 +70,7 @@ def hold_turn(error_deg, max_turn):
 
 # ------------------------------------------------------------------ lane steering
 
-def lane_turn(center_in, heading_rel_deg, max_turn, gain_deg_per_in=2.5, max_target_deg=15.0):
+def lane_turn(center_in, heading_rel_deg, max_turn, gain_deg_per_in=2.5, max_target_deg=15.0, min_command=0):
     """Raw Sabertooth turn that steers toward the lane center.
 
     center_in: road center, inches LEFT of the robot at the bumper (road_view).
@@ -79,6 +79,12 @@ def lane_turn(center_in, heading_rel_deg, max_turn, gain_deg_per_in=2.5, max_tar
     max_target_deg), and hold_turn steers to that heading. Measured at the bumper,
     13 in ahead of the turning point, so the offset already includes where the
     robot is heading (a built-in look-ahead).
+    min_command: a correction of 1+ deg is sent at least this strong (Dec 13 lane runs:
+    the last inch was corrected with raw 5, inside the motors' dead zone, so slowly).
     """
     target = max(-max_target_deg, min(max_target_deg, -gain_deg_per_in * center_in))
-    return hold_turn(heading_rel_deg - target, max_turn), target
+    error = heading_rel_deg - target
+    turn = hold_turn(error, max_turn)
+    if turn and abs(error) >= 1.0 and abs(turn) < min_command:
+        turn = int(math.copysign(min_command, turn))
+    return turn, target
