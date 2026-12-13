@@ -53,6 +53,8 @@ def _put_latest(q, item):
 
 def _worker_main(jobs, results, control):
     import queue
+    import cv2
+    cv2.setNumThreads(1)   # leave CPU for the camera drivers and the control loop
     service = RoadService()
     _put_latest(results, {"ready": True})
     while True:
@@ -100,4 +102,5 @@ class RoadWorker:
         if self.process.is_alive():
             self.process.terminate()
         for q in (self.jobs, self.results, self.control):
+            q.close()
             q.cancel_join_thread()

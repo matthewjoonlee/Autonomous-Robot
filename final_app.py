@@ -36,7 +36,7 @@ import wave
 import numpy as np
 
 from capture_quiz3 import HUNG, grab, read_heading, with_timeout
-from course import ACTION_WORDS, PHASE_TEXT, PLAN_WORDS, SIGN_WORDS, Course, Settings, describe
+from course import ACTION_WORDS, PHASE_TEXT, PLAN_WORDS, SIGN_WORDS, Course, Settings, describe, fuse_lane
 
 CROSS, CIRCLE, SQUARE, R1, OPTIONS = 0, 1, 3, 5, 9
 MODES = ("lane", "one", "full")
@@ -121,6 +121,7 @@ class App:
         self.quit = False
         self.message = "Choose a mode, then START"
         self.timing = {"loop": 0.0}
+        self.lost = []   # cameras that stopped responding (shown in red)
 
     # ------------------------------------------------------------ inputs
     def handle_inputs(self, now):
@@ -171,7 +172,9 @@ class App:
             except Exception as exc:
                 if isinstance(exc, TimeoutError):
                     HUNG.append(camera[0])
-                print(f"{name} camera stopped responding ({exc}).")
+                print(f"{name} camera stopped responding ({exc}) at {now:.1f} s, "
+                      f"state {self.course.state}. Check its cable, then restart the program.")
+                self.lost.append("TOP" if name == "usb" else "FRONT")
                 self.cameras[name] = None
                 self.frames[name] = None
                 self.course.stop("Camera lost. Stopping.")
@@ -231,6 +234,8 @@ class App:
         if top is not None:
             canvas[0:281, 510:791] = self.annotate_top(cv2.resize(top, (281, 281)))
         label(canvas, "TOP VIEW (in)", (518, 275), (255, 255, 255), 0.45)
+        if self.lost:
+            label(canvas, " + ".join(self.lost) + " CAMERA LOST - RESTART", (518, 20), (80, 80, 255), 0.5)
         c = self.course
         phase = PHASE_TEXT.get(c.phase, c.phase or "")
         color = {"stopped": (80, 80, 255), "complete": (0, 255, 255)}.get(c.phase, (0, 255, 0))
@@ -253,11 +258,13 @@ class App:
         to_px = lambda x, y: (int(round((24 - y) * scale)), int(round((48 - x) * scale)))
         cv2.line(top, to_px(0, 0), to_px(48, 0), (160, 160, 160), 1)
         c = self.course
-        if c.lane.center_in is not None and c.state == "driving":
-            rel = c.lane.heading_rel(self.heading) or 0.0
-            slope = np.tan(np.radians(-rel))
-            y0 = c.lane.center_in
-            cv2.line(top, to_px(0, y0), to_px(40, y0 + 40 * slope), (0, 255, 0), 2)
+        road = self.road or {}
+        lane = fuse_lane(road.get("lane_usb"), road.get("lane_front"))   # what the cameras see now
+        if lane is not None:
+            slope = np.tan(np.radians(lane["heading_deg"]))   # + = road to the left
+            y0 = lane["center_in"]
+            color = (0, 255, 0) if lane["source"] != "front" else (0, 200, 255)   # orange = front only
+            cv2.line(top, to_px(0, y0), to_px(40, y0 + 40 * slope), color, 2)
         D = c.D
         if D is not None and -2 < D < 48:
             cv2.line(top, to_px(D, -24), to_px(D, 24), (255, 255, 0), 2)

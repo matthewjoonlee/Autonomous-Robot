@@ -391,6 +391,7 @@ class LocationWorker:
             self.process.terminate()
         # An unread frame left in a queue would otherwise block Python from exiting.
         for q in (self.jobs, self.results, self.control):
+            q.close()
             q.cancel_join_thread()
 
 

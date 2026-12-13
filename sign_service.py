@@ -331,6 +331,8 @@ class SignService:
 def _worker_main(jobs, results, control):
     import queue
     from location_service import _put_latest
+    import cv2
+    cv2.setNumThreads(1)   # leave CPU for the camera drivers and the control loop
     service = SignService()
     while True:
         try:
@@ -389,4 +391,5 @@ class SignWorker:
         if self.process.is_alive():
             self.process.terminate()
         for q in (self.jobs, self.results, self.control):
+            q.close()
             q.cancel_join_thread()
