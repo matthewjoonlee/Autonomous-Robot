@@ -31,3 +31,7 @@ demo_videos/**/*.mp4
 demo_videos/**/*.mov
 demo_videos/**/*.MOV
 demo_videos/**/*.m4v
+
+# Spoken ambient lines, rendered on the Pi by Festival (ambient.py)
+sounds/ambient/ho_ho_ho.wav
+sounds/ambient/merry_christmas.wav
