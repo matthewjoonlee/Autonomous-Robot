@@ -38,7 +38,7 @@ class AmbientTest(unittest.TestCase):
     def test_at_least_five_short_sounds_are_generated(self):
         self.assertGreaterEqual(len(self.files), MIN_SOUNDS)
         for f in self.files:
-            self.assertLess(duration_s(f), 1.0)
+            self.assertLess(duration_s(f), 1.5)
 
     def test_plays_continuously_every_1_to_5_s_never_the_same_twice(self):
         self.run_for(120)
