@@ -4,7 +4,7 @@ import unittest
 
 import math
 
-from course import AXLE_IN, Course, Lane
+from course import AXLE_IN, Course, Lane, Settings
 
 
 class Robot:
@@ -62,7 +62,7 @@ class CourseTest(unittest.TestCase):
                  "Run complete"]
         self.assertEqual([p for p in phrases if p in order], order)
         turn_D = next(D for _, p, D in said if p == "Turning right")
-        self.assertAlmostEqual(turn_D, -AXLE_IN, delta=0.6)
+        self.assertAlmostEqual(turn_D, Settings().turn_at_in, delta=0.6)
         self.assertAlmostEqual(robot.heading, 90.0, delta=3.0)
         self.assertEqual(course.state, "complete")
 

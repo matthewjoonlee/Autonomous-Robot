@@ -57,10 +57,12 @@ class Settings:
     lane_speed: int = 24          # forward command on open road
     slow_speed: int = 22          # forward command from "Read the sign" to "Continue travel"
     max_turn: int = 20            # steering limit while driving (raw; ~12 deg/s of turning at 20)
-    lane_gain: float = 10.0       # degrees of aim per inch off center. Dec 13 runs at 5: edge
+    lane_gain: float = 8.0        # degrees of aim per inch off center (10 on Dec 13 was quick
+                                  # but steered near full lock at 0.5 in off). Dec 13 runs at 5: edge
                                   # start within 1 in after 1.5 ft but 0.5 in only after ~3 ft
                                   # (slow last inch); model: 10 reaches 0.5 in ~40% sooner
     lane_max_target: float = 25.0
+    steer_step: int = 3           # steering command change per update, at most (0 -> 20 in ~0.3 s)
     lane_min_command: int = 7     # small corrections at least this (motor dead zone ~5)
     center_trim_in: float = 0.6   # robot looks this far LEFT of center when the cameras say centered
                                   # (Dec 13 lab: 1/2-3/4 in, after that day's session check)
@@ -68,9 +70,16 @@ class Settings:
     cross_first_in: float = 24.0  # a cross road is first locked this far out or more (real ones are
                                   # seen from 40-48 in; Dec 13 false locks came from 12-16 in)
     cross_first_dashes: int = 2   # ... and only from readings with 2+ dashes in a row
-    turn_zone_in: float = 0.0     # "Turn zone" when the bumper reaches the cross road's center line
-                                  # (Dec 13: at the robot's middle it sounded late; the turn itself
-                                  # still starts with the drive wheels over the center line)
+    turn_zone_in: float = -4.0    # "Turn zone": bumper this far past the cross road's center line
+                                  # (Dec 13: -7 sounded late, 0 early)
+    turn_at_in: float = -11.0     # start a left/right turn with the bumper this far past the center
+                                  # line. Geometry says -13.25 (drive wheels over it), but Dec 13
+                                  # turns ended ~3 in past the outgoing road's center (1 in was
+                                  # vision lag, since fixed): the robot rolls on and pivots ahead
+                                  # of the axle
+    cross_hold_in: float = 20.0   # cross road this close: stop reading the lane, hold the heading
+                                  # (its edges break the road edges: lane jumps ~1 in, full-lock
+                                  # steering on the approach)
     cross_close_dashes: int = 4   # closer than that (robot started near it): 4+ dashes
     pause_zone_in: float = 16.0
     pause_stop_in: float = 11.0
@@ -145,14 +154,17 @@ class EdgeTracker:
     def distance(self, odometer):
         return None if self.anchor is None else self.anchor - odometer.distance
 
-    def observe(self, x, odometer, t, command):
+    def observe(self, x, odometer, t, command, at_distance=None):
+        """x: reading taken when the odometer read at_distance (default: now)."""
         if x is None:
             return
         if self.min_x is not None and x < self.min_x and not self.locked:
             return
         if self.max_x is not None and x > self.max_x:
             return
-        value = x + odometer.distance        # constant for a fixed line if odometry is right
+        # Constant for a fixed line if odometry is right. Dec 13: with the odometer at
+        # arrival (~0.2 s after the photo) the line was tracked ~1 in too far ahead.
+        value = x + (odometer.distance if at_distance is None else at_distance)
         if not self.locked:
             self.candidates = [c for c in self.candidates if t - c[0] <= 1.5] + [(t, value)]
             values = sorted(v for _, v in self.candidates)
@@ -326,6 +338,7 @@ class Course:
         self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0, nearer_ok=True)   # nearer: stop sooner, never later
         self.mat_seen = 0
         self.headings = []         # (time, heading), recent
+        self.distances = []        # (time, odometer distance), recent
         self.last_t = None
         self.last_frame = None
         self.perception_t = None
@@ -396,6 +409,13 @@ class Course:
             return True
         return cross["dashes"] >= self.s.cross_first_dashes and cross["x_in"] >= self.s.cross_first_in
 
+    def _distance_at(self, t):
+        """Odometer distance when a frame was taken."""
+        before = [d for dt, d in self.distances if dt <= t]
+        if before:
+            return before[-1]
+        return self.distances[0][1] if self.distances else self.odo.distance
+
     def _perceive(self, road, heading, t, command):
         if not road or road.get("frame_id") == self.last_frame or "error" in road:
             return
@@ -407,14 +427,14 @@ class Course:
         cross = road.get("cross")
         if cross and not self.cross.locked and not self._could_start(cross):
             cross = None
-        self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command)
+        self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command, self._distance_at(rt))
         if cross and self.cross.locked:
             self.branches = (cross["left"], cross["right"])
         mat = road.get("mat")
         if mat:
             self.mat_seen += 1
             if mat["near_in"] >= 5.0:
-                self.mat.observe(mat["near_in"], self.odo, rt, command)
+                self.mat.observe(mat["near_in"], self.odo, rt, command, self._distance_at(rt))
             elif not self.mat.locked and self.mat_seen >= 3:
                 self.mat.anchor = self.odo.distance        # already at the edge
         else:
@@ -422,6 +442,9 @@ class Course:
 
     def _lane_suspended(self):
         if self.inter and self.inter.get("entered") and not self.inter.get("continued"):
+            return True
+        D = self.D
+        if D is not None and D <= self.s.cross_hold_in and not (self.inter and self.inter.get("turned_at") is not None):
             return True
         # The mat enters the top camera's view at ~16 in and its edge spoils the lane
         # readings (Dec 13: jumps of ~1 in, full-lock steering). Drive the last part
@@ -447,6 +470,7 @@ class Course:
         self.last_t = t
         if heading is not None:
             self.headings = (self.headings + [(t, heading)])[-40:]
+        self.distances = (self.distances + [(t, self.odo.distance)])[-40:]
         self.lane.advance(self.odo.distance, heading)
         self._perceive(road, heading, t, applied[0])
         self._sign(sign_label, t)
@@ -508,7 +532,13 @@ class Course:
             self._phase("complete", "Run complete")
             self.command = (0, 0)
             return self.command
-        self.command = (speed, self._steer(t, heading))
+        turn = self._steer(t, heading)
+        if self.state == "driving":
+            # Steering changes at most steer_step per update (25/s): no full-lock jerks
+            # from one reading to the next.
+            previous = self.command[1] if self.command[0] else 0
+            turn = max(previous - self.s.steer_step, min(previous + self.s.steer_step, turn))
+        self.command = (speed, turn)
         return self.command
 
     def _steer(self, t, heading):
@@ -613,7 +643,7 @@ class Course:
             inter["turn_zone"] = True
             if not silent:
                 self._phase("turn_zone")
-        if self.action in ("LEFT", "RIGHT") and not silent and D <= -AXLE_IN:
+        if self.action in ("LEFT", "RIGHT") and not silent and D <= self.s.turn_at_in:
             target = inter["road_dir"] + (90.0 if self.action == "RIGHT" else -90.0)
             self.turn = RateTurn(target, t)
             self.state = "turning"

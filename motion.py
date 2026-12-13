@@ -70,6 +70,9 @@ def hold_turn(error_deg, max_turn):
 
 # ------------------------------------------------------------------ lane steering
 
+CENTER_DEADBAND_IN = 0.25
+MIN_COMMAND_FROM_DEG = 2.0    # heading error that gets at least min_command
+
 def lane_turn(center_in, heading_rel_deg, max_turn, gain_deg_per_in=2.5, max_target_deg=15.0, min_command=0):
     """Raw Sabertooth turn that steers toward the lane center.
 
@@ -82,9 +85,14 @@ def lane_turn(center_in, heading_rel_deg, max_turn, gain_deg_per_in=2.5, max_tar
     min_command: a correction of 1+ deg is sent at least this strong (Dec 13 lane runs:
     the last inch was corrected with raw 5, inside the motors' dead zone, so slowly).
     """
+    # Within CENTER_DEADBAND_IN of center: just run parallel to the road. Dec 13: reading
+    # noise of +/-0.1 in (x gain 10) flipped the aim +/-1 deg and, with min_command,
+    # the steering between -7 and +7 every frame (jerky on straight road).
+    if abs(center_in) < CENTER_DEADBAND_IN:
+        center_in = 0.0
     target = max(-max_target_deg, min(max_target_deg, -gain_deg_per_in * center_in))
     error = heading_rel_deg - target
     turn = hold_turn(error, max_turn)
-    if turn and abs(error) >= 1.0 and abs(turn) < min_command:
+    if turn and abs(error) >= MIN_COMMAND_FROM_DEG and abs(turn) < min_command:
         turn = int(math.copysign(min_command, turn))
     return turn, target
