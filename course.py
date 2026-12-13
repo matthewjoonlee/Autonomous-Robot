@@ -65,6 +65,13 @@ class Settings:
     center_trim_in: float = 0.6   # robot looks this far LEFT of center when the cameras say centered
                                   # (Dec 13 lab: 1/2-3/4 in, after that day's session check)
     read_in: float = 40.0
+    cross_first_in: float = 24.0  # a cross road is first locked this far out or more (real ones are
+                                  # seen from 40-48 in; Dec 13 false locks came from 12-16 in)
+    cross_first_dashes: int = 2   # ... and only from readings with 2+ dashes in a row
+    turn_zone_in: float = 0.0     # "Turn zone" when the bumper reaches the cross road's center line
+                                  # (Dec 13: at the robot's middle it sounded late; the turn itself
+                                  # still starts with the drive wheels over the center line)
+    cross_close_dashes: int = 4   # closer than that (robot started near it): 4+ dashes
     pause_zone_in: float = 16.0
     pause_stop_in: float = 11.0
     pause_s: float = 4.0
@@ -313,9 +320,9 @@ class Course:
         self.say = []
         self.message = ""
         self.lane = Lane(trim_in=self.s.center_trim_in)
-        # First lock only from 16+ in: real cross roads are first seen 40-48 in out; a
-        # steady false reading near the cameras' seam (~11.7 in) must not start one.
-        self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=16.0)
+        # First lock only from cross_first_in: real cross roads are first seen 40-48 in
+        # out; stray readings near the cameras' seam (~12 in) must not start one.
+        self.cross = EdgeTracker(confirm=3, gate=3.0, min_x=10.0)
         self.mat = EdgeTracker(confirm=3, gate=4.0, min_x=5.0, nearer_ok=True)   # nearer: stop sooner, never later
         self.mat_seen = 0
         self.headings = []         # (time, heading), recent
@@ -381,6 +388,14 @@ class Course:
             return before[-1]
         return self.headings[0][1] if self.headings else None
 
+    def _could_start(self, cross):
+        """Can this reading help lock a NEW cross road? Dec 13: lone yellow blobs 12-16 in
+        out (the cameras' seam, a mark on the mat) locked false intersections; real ones
+        show 2+ dashes from 40-48 in, and 6-8 dashes when the robot starts close."""
+        if cross["dashes"] >= self.s.cross_close_dashes:
+            return True
+        return cross["dashes"] >= self.s.cross_first_dashes and cross["x_in"] >= self.s.cross_first_in
+
     def _perceive(self, road, heading, t, command):
         if not road or road.get("frame_id") == self.last_frame or "error" in road:
             return
@@ -390,6 +405,8 @@ class Course:
         if not self._lane_suspended():
             self.lane.observe(road.get("lane_usb"), road.get("lane_front"), self._heading_at(rt), rt)
         cross = road.get("cross")
+        if cross and not self.cross.locked and not self._could_start(cross):
+            cross = None
         self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command)
         if cross and self.cross.locked:
             self.branches = (cross["left"], cross["right"])
@@ -592,7 +609,7 @@ class Course:
                 inter["road_dir"] = self.lane.road_dir
             if not silent:
                 self._phase("entering")
-        if D <= -BODY_IN / 2 and not inter.get("turn_zone"):
+        if D <= self.s.turn_zone_in and not inter.get("turn_zone"):
             inter["turn_zone"] = True
             if not silent:
                 self._phase("turn_zone")

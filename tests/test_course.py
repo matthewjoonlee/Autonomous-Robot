@@ -148,5 +148,17 @@ class LaneTest(unittest.TestCase):
         self.assertAlmostEqual(self.lane.predict(-30.0), self.true_center - 5.0, places=6)
 
 
+class CrossLockTest(unittest.TestCase):
+    """Dec 13 Station 4: lone yellow blobs 12-16 in out locked false intersections."""
+
+    def test_which_readings_can_start_an_intersection(self):
+        course = Course("one")
+        self.assertFalse(course._could_start({"x_in": 14.5, "dashes": 1}))   # stray blob near the robot
+        self.assertFalse(course._could_start({"x_in": 45.0, "dashes": 1}))   # far, one dash
+        self.assertTrue(course._could_start({"x_in": 44.0, "dashes": 2}))    # real, first seen far out
+        self.assertFalse(course._could_start({"x_in": 18.0, "dashes": 2}))
+        self.assertTrue(course._could_start({"x_in": 20.0, "dashes": 7}))    # started close to a real one
+
+
 if __name__ == "__main__":
     unittest.main()
