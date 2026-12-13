@@ -250,6 +250,8 @@ class App:
         label(canvas, f"{extra}  motors {self.applied[0]:+d}/{self.applied[1]:+d}  "
               f"vision {road.get('ms', '-')} ms  {self.message or c.message}", (10, 394), (180, 180, 180), 0.42)
         self.display.set_frame(canvas)
+        if self.recorder:
+            self.recorder.write_screen(canvas)
 
     def annotate_top(self, top):
         """Top view (0-48 in ahead, 24 in each side): robot centerline, lane center,
@@ -305,7 +307,8 @@ class App:
 
 
 class Recorder:
-    """front.mp4 + side.mp4 + log.csv in data/final_runs/<time>_<mode>/ (replay_course.py reads it)."""
+    """front.mp4 + side.mp4 + screen.mp4 (the display) + log.csv in data/final_runs/<time>_<mode>/
+    (replay_course.py reads it)."""
 
     def __init__(self, root, mode):
         import cv2
@@ -316,6 +319,7 @@ class Recorder:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.front = open_writer(cv2, self.folder / "front", 10, FRONT_SIZE)
         self.side = open_writer(cv2, self.folder / "side", 10, SIDE_SIZE)
+        self.screen = open_writer(cv2, self.folder / "screen", 10, (800, 400))   # what the judges see
         self.blank = np.zeros((SIDE_SIZE[1], SIDE_SIZE[0], 3), np.uint8)
         self.log_file = (self.folder / "log.csv").open("w", newline="")
         self.log = csv.writer(self.log_file)
@@ -323,6 +327,9 @@ class Recorder:
                            "cross_in", "mat_in", "lane_in", "action", "vision_ms"])
         self.t0 = None
         print(f"Recording to {self.folder}")
+
+    def write_screen(self, canvas):
+        self.screen.write(canvas)
 
     def write(self, app, now):
         if app.frames["front"] is None:
@@ -339,6 +346,7 @@ class Recorder:
     def close(self):
         self.front.release()
         self.side.release()
+        self.screen.release()
         self.log_file.close()
 
 

@@ -25,3 +25,9 @@ sound_test_beep.wav
 
 # Speech cache (announcer.py renders phrases on the Pi)
 sounds/tts/
+
+# Demo videos (phone clips are too big for git; keep them on the laptop / cloud)
+demo_videos/**/*.mp4
+demo_videos/**/*.mov
+demo_videos/**/*.MOV
+demo_videos/**/*.m4v

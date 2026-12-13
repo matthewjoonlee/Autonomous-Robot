@@ -57,6 +57,7 @@ Bring the custom parts you'll talk about: camera mounts (65° bumper bridge, fro
 - [ ] **Tape accuracy · 16.** Drive the course with the PS5 controller while a spotter watches whether the **center wheel** stays on or very near the tape.
 - [ ] **Smoothness · 13.** Make small steering corrections through straights and turns without jerking.
 - [ ] **Pace · 11.** Maintain steady forward progress through the whole route, including turns.
+- [ ] **Ambient sound (Final Requirements 5.6, Week 9; 5 points in that document, not on the score sheet).** Run `python robot_controller.py`: a different robot sound every 1–5 s, chosen at random, the whole time you drive. **Triangle** pauses/restarts it, **D-pad up/down** changes the volume. The sounds are in `sounds/ambient/`; put your character's own `.wav` files there to replace them (keep at least 5).
 
 ## 3. Lane centering and endpoint · 80 points
 
@@ -65,6 +66,7 @@ Bring the custom parts you'll talk about: camera mounts (65° bumper bridge, fro
 - [ ] **Right offset · 10.** Repeat from the opposite side. Record where the robot settles in each direction.
 - [ ] **Disruption · 10.** During centered travel, apply the test disruption. Verify prompt, smooth recovery without repeated corrections.
 - [ ] **Endpoint · 10.** Start on the road near the black exit mat. Detect the designated endpoint, stop on the mat and indicate completion. The sheet anchors correct detection at 10, nearby early/late detection at 5 and missing/incorrect detection at 0.
+- [ ] **Final Requirements 6.3–6.6 (exact test setup).** Centered start: hold the center for **at least 15 ft**. Left/right offset: start with **about half the robot off the road** and be centered **within 5 ft**. Disruption: a push left or right during centered travel, recovered without manual input.
 - [ ] **Audio · 10.** Across the lane and endpoint tests, listen for timely, accurate announcements of current behavior, recovery and endpoint detection.
 - [ ] **Live vision · 10.** Keep the live view readable across all tests. Show lane center and tracking during recovery, then the mat evidence and detection phase on approach to the endpoint.
 
@@ -79,6 +81,7 @@ Run one sign at a time. Line up before the intersection, let the robot approach 
 | Straight | ☐ Straight | ☐ Continue straight without pausing | ☐ Stay centered on approach, through intersection and on exit | ___ |
 | Pause | ☐ Pause | ☐ Stop completely for **3–5 s**, then proceed straight. Measured ___ s | ☐ Report phases, stop in pause zone and stay centered through exit | ___ |
 
+- [ ] **Final Requirements 7.4: pause at the turn location.** The robot stops for 1 s at the turn point inside the intersection ("Turning right"), then turns. Pause stops 4 s in the pause zone.
 - [ ] **Audio across all four runs · 10.** Announce the sign, relevant location, intended action and completion. On Straight, announce while moving.
 - [ ] **Live vision across all four runs · 10.** Show the sign box and correct label. Keep lane, location and action visible during execution. Relevant phases include approach, pause zone, entry, turn/action zone, exit and continued travel. Transitions can be shown while moving.
 

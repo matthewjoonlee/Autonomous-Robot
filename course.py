@@ -77,6 +77,7 @@ class Settings:
                                   # turns ended ~3 in past the outgoing road's center (1 in was
                                   # vision lag, since fixed): the robot rolls on and pivots ahead
                                   # of the axle
+    turn_pause_s: float = 1.0     # stop this long at the turn point, then turn
     cross_hold_in: float = 20.0   # cross road this close: stop reading the lane, hold the heading
                                   # (its edges break the road edges: lane jumps ~1 in, full-lock
                                   # steering on the approach)
@@ -485,6 +486,11 @@ class Course:
             return self.command
 
         if self.state == "turning":
+            if self.turn is None:                        # stopped at the turn point first
+                if t < self.until:
+                    self.command = (0, 0)
+                    return self.command
+                self.turn = RateTurn(self.turn_target, t)
             raw, done, _ = self.turn.update(heading, t)
             if done:
                 self.lane.road_dir = self.turn.target
@@ -644,8 +650,10 @@ class Course:
             if not silent:
                 self._phase("turn_zone")
         if self.action in ("LEFT", "RIGHT") and not silent and D <= self.s.turn_at_in:
-            target = inter["road_dir"] + (90.0 if self.action == "RIGHT" else -90.0)
-            self.turn = RateTurn(target, t)
+            # Final Requirements 7.4: "pause at the TURN location inside the intersection".
+            # Stopping fully also makes the pivot start the same way every time.
+            self.turn_target = inter["road_dir"] + (90.0 if self.action == "RIGHT" else -90.0)
+            self.turn, self.until = None, t + self.s.turn_pause_s
             self.state = "turning"
             self.command = (0, 0)
             self._phase("turning", ACTION_WORDS[self.action])
