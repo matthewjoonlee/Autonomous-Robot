@@ -2,7 +2,7 @@
 
     python final_app.py                # everything but motors (watch the screen + sound)
     python final_app.py --execute      # motors on
-    python final_app.py --execute --record    # also save video + log to final_runs/
+    python final_app.py --execute --record    # also save video + log to data/final_runs/
 
 Modes (MODE button or Square cycles; the screen shows the current one):
   LANE   Station 3: lane centering (offset starts, pushes) and the black end mat.
@@ -297,7 +297,7 @@ class App:
 
 
 class Recorder:
-    """front.mp4 + side.mp4 + log.csv in final_runs/<time>_<mode>/ (replay_course.py reads it)."""
+    """front.mp4 + side.mp4 + log.csv in data/final_runs/<time>_<mode>/ (replay_course.py reads it)."""
 
     def __init__(self, root, mode):
         import cv2
@@ -344,7 +344,7 @@ def main(argv=None):
     parser.add_argument("--pause-s", type=float, default=4.0, help="PAUSE sign stop (judged 3-5 s)")
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--volume", type=float, default=1.0)
-    parser.add_argument("--record", action="store_true", help="save video + log to final_runs/")
+    parser.add_argument("--record", action="store_true", help="save video + log to data/final_runs/")
     parser.add_argument("--windowed", action="store_true")
     args = parser.parse_args(argv)
     if not 0 <= args.speed <= 40 or not 0 <= args.slow_speed <= 40 or not 0 <= args.max_turn <= 40:
@@ -406,7 +406,7 @@ def main(argv=None):
             saber.set_auto_stop(200)   # motors stop by themselves if commands stop
             saber.set_ramping(8)
         if args.record:
-            recorder = Recorder("final_runs", args.mode)
+            recorder = Recorder("data/final_runs", args.mode)
         deadline = time.monotonic() + 30
         while road.latest() is None and time.monotonic() < deadline:   # worker loaded
             time.sleep(0.1)

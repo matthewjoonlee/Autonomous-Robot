@@ -561,7 +561,7 @@ def main(argv=None):
     parser.add_argument("--keep-searching", action="store_true",
                         help="never end a leg for losing the lane (e.g. past the end of the track); it keeps "
                              "driving on IMU heading until the leg distance, Enter, or 45 deg of rotation")
-    parser.add_argument("--output", type=Path, default=Path("centering_results"))
+    parser.add_argument("--output", type=Path, default=Path("data/centering_results"))
     args = parser.parse_args(argv)
     if args.leg_ft > 100:
         parser.error("--leg-ft must be <= 100")

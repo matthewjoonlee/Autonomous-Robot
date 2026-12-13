@@ -683,8 +683,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.step == "board":
         squares, square = cc.BOARDS["big"][2], 45.0    # print at 100%; see cc.PRINT_SCALE
-        for path in (write_board_pdf(Path("checkerboard.pdf")),
-                     write_board_pdf(Path("checkerboard_big.pdf"), squares, square)):
+        for path in (write_board_pdf(Path("docs/checkerboard.pdf")),
+                     write_board_pdf(Path("docs/checkerboard_big.pdf"), squares, square)):
             print(f"Wrote {path}: print at 100% (actual size), landscape.")
         return 0
     if args.step == "lens":

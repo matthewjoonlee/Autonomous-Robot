@@ -25,7 +25,7 @@ Push by hand instead (no motors):
   q + Enter stops. (Add --pad to use the controller buttons for marks.)
 
 Motors move only while you hold R1/R2 or the left stick, and stop when this program
-ends or a camera stops responding. Output: quiz3_recordings/<label>_<time>/front.mp4,
+ends or a camera stops responding. Output: data/quiz3_recordings/<label>_<time>/front.mp4,
 side.mp4 (same frame numbering), frames.csv (time, heading, motor command), marks.csv.
 """
 
@@ -174,7 +174,7 @@ def main():
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--max-seconds", type=float, default=120.0)
     parser.add_argument("--legacy-fov", action="store_true", help="old cropped 640x480 front view")
-    parser.add_argument("--output", type=Path, default=Path("quiz3_recordings"))
+    parser.add_argument("--output", type=Path, default=Path("data/quiz3_recordings"))
     args = parser.parse_args()
     if args.fps <= 0 or args.max_seconds <= 0:
         parser.error("--fps and --max-seconds must be positive")

@@ -18,7 +18,7 @@ from track_vision import DEFAULT_SESSION, detect_lane, detect_line, live, read_i
 class TrackVisionTests(unittest.TestCase):
     def test_blurred_course_failure_frame_is_tracked(self):
         root = Path(__file__).resolve().parents[1]
-        run = root / "centering_results/run_20261011_184441_221716"
+        run = root / "data/centering_results/run_20261011_184441_221716"
         reference = detect_line(read_image(run / "reference_raw.png"))
         reference["width"] = 640
         detection = detect_line(read_image(run / "raw/frame_00010.png"))
@@ -28,7 +28,7 @@ class TrackVisionTests(unittest.TestCase):
 
     def test_powered_failure_frame_retains_line_at_control_confidence(self):
         root = Path(__file__).resolve().parents[1]
-        run = root / "centering_results/run_20261011_183304_621915"
+        run = root / "data/centering_results/run_20261011_183304_621915"
         reference = detect_line(read_image(run / "reference_raw.png"))
         reference["width"] = 640
         detection = detect_line(read_image(run / "raw/frame_00015.png"))
@@ -53,7 +53,7 @@ class TrackVisionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for index in (1, 2, 3):
             with self.subTest(index=index):
-                frame = read_image(root / f"snapshot_{index:03d}_front.jpg")
+                frame = read_image(root / f"data/snapshots/snapshot_{index:03d}_front.jpg")
                 self.assertEqual(detect_line(frame)["status"], "tracked")
 
     def test_labeled_physical_captures(self):
@@ -137,9 +137,9 @@ class TrackVisionTests(unittest.TestCase):
         for run, frame_name in [("run_20261011_184441_221716", "frame_00010.png"),
                                 ("run_20261011_183304_621915", "frame_00015.png")]:
             with self.subTest(run=run):
-                reference = detect_lane(read_image(root / "centering_results" / run / "reference_raw.png"))
+                reference = detect_lane(read_image(root / "data/centering_results" / run / "reference_raw.png"))
                 reference["width"] = 640
-                detection = detect_lane(read_image(root / "centering_results" / run / "raw" / frame_name),
+                detection = detect_lane(read_image(root / "data/centering_results" / run / "raw" / frame_name),
                                         reference["fit"])
                 self.assertEqual(detection["status"], "tracked")
                 self.assertGreaterEqual(detection["confidence"], 0.5)
@@ -147,7 +147,7 @@ class TrackVisionTests(unittest.TestCase):
 
     def test_lane_tracks_heavy_motion_blur_rejected_by_dash_detector(self):
         frame = read_image(Path(__file__).resolve().parents[1]
-                           / "vision_results/run_20261005_174624_462341/raw/frame_00022.png")
+                           / "data/vision_results/run_20261005_174624_462341/raw/frame_00022.png")
         self.assertEqual(detect_line(frame)["status"], "line_lost")
         detection = detect_lane(frame)
         self.assertEqual(detection["status"], "tracked")
@@ -168,7 +168,7 @@ class TrackVisionTests(unittest.TestCase):
 
     def test_lane_agrees_with_dash_fit_on_saved_runs(self):
         root = Path(__file__).resolve().parents[1]
-        frames = sorted(root.glob("centering_results/run_*/raw/*.png"))
+        frames = sorted(root.glob("data/centering_results/run_*/raw/*.png"))
         self.assertGreater(len(frames), 20)
         for path in frames:
             frame = read_image(path)
@@ -216,7 +216,7 @@ class TrackVisionTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         for n in (156, 168, 180, 192):  # Pushed off the mats onto a shiny floor (lobby, 2026-10-12).
             with self.subTest(frame=n):
-                frame = read_image(root / f"centering_results/run_20261012_155620_393593/frames/frame_{n:05d}.jpg")
+                frame = read_image(root / f"data/centering_results/run_20261012_155620_393593/frames/frame_{n:05d}.jpg")
                 self.assertNotEqual(detect_lane(frame)["status"], "tracked")
 
     def test_half_visible_lane_uses_dashes(self):

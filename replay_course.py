@@ -1,7 +1,7 @@
 """Replay a recording through the final course logic (perception + decisions, no motors).
 
-    python replay_course.py quiz3_recordings/sign_right_20261212_162306 --mode one
-    python replay_course.py final_runs/<run> --mode full
+    python replay_course.py data/quiz3_recordings/sign_right_20261212_162306 --mode one
+    python replay_course.py data/final_runs/<run> --mode full
 
 The robot in a recording moved the way it was driven then, not the way the
 controller would drive it now, so this checks perception and phase/announcement

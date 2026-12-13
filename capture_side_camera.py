@@ -32,7 +32,7 @@ def slug(label):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, help="Picamera2 camera index override")
-    parser.add_argument("--output", type=Path, default=Path("side_camera_positions"))
+    parser.add_argument("--output", type=Path, default=Path("data/side_camera_positions"))
     args = parser.parse_args()
     if args.camera is not None and args.camera < 0:
         parser.error("--camera must be nonnegative")

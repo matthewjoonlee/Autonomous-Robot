@@ -45,7 +45,7 @@ stops at any time. It stops on its own if location results stop arriving, the he
 more than --max-heading degrees, or --max-run-s passes. The controller makes every
 decision; the workers only report what they see.
 
---record saves front/side video and a per-frame log in quiz3_runs/ for replay.
+--record saves front/side video and a per-frame log in data/quiz3_runs/ for replay.
 """
 
 import argparse
@@ -704,7 +704,7 @@ def main(argv=None):
     parser.add_argument("--max-heading", type=float, default=30.0)
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--volume", type=float, default=1.0)
-    parser.add_argument("--record", action="store_true", help="save video + log to quiz3_runs/")
+    parser.add_argument("--record", action="store_true", help="save video + log to data/quiz3_runs/")
     parser.add_argument("--windowed", action="store_true")
     args = parser.parse_args(argv)
     if not 0 <= args.speed <= 40 or not 0 <= args.max_turn <= 40:
@@ -783,7 +783,7 @@ def main(argv=None):
             saber.set_auto_stop(200)  # motors stop by themselves if commands stop
             saber.set_ramping(8)
         if args.record:
-            recorder = Recorder(cv2, Path("quiz3_runs"))
+            recorder = Recorder(cv2, Path("data/quiz3_runs"))
         display.set_status(MODE_TEXT["idle"], position="top", bg_color=(0, 0, 0), text_color=(255, 255, 255))
         announcer.say("Ready")
         print("Ready." + ("" if saber else " Motors are OFF (add --execute)."))

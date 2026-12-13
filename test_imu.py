@@ -32,7 +32,7 @@ def main():
     parser.add_argument("--log", type=Path,
                         help="new CSV path (default: timestamped file in imu_logs)")
     args = parser.parse_args()
-    log_path = args.log or Path("imu_logs") / datetime.now().strftime("imu_%Y%m%d_%H%M%S_%f.csv")
+    log_path = args.log or Path("data/imu_logs") / datetime.now().strftime("imu_%Y%m%d_%H%M%S_%f.csv")
 
     # Import here so --help works even on a computer without Pi hardware libraries.
     try:

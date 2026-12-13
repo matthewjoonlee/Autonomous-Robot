@@ -7,7 +7,7 @@ Type a short label for each mount position and press Enter to save one photo fro
 each camera, e.g.  front_center_h9_tilt30  or  usb_frontlow_tilt55. Press Enter
 with no label to reuse the last one, or q to quit.
 
-Photos go to mount_photos/session_<time>/: <n>_<label>_front.jpg (Pi camera, full
+Photos go to data/mount_photos/session_<time>/: <n>_<label>_front.jpg (Pi camera, full
 view 640x360) and <n>_<label>_usb.jpg (USB camera, full view 640x480), plus a
 _grid.jpg copy of each with a 10% grid. notes.csv lists them.
 
@@ -68,7 +68,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--front", type=int, help="Pi camera index override")
     parser.add_argument("--usb", type=int, help="USB camera index override")
-    parser.add_argument("--out", type=Path, default=Path("mount_photos"))
+    parser.add_argument("--out", type=Path, default=Path("data/mount_photos"))
     args = parser.parse_args(argv)
 
     import cv2

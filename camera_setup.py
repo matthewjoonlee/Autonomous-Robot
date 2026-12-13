@@ -1,6 +1,6 @@
 """Shared camera setup: open the front and side cameras at their full field of view.
 
-Measured with camera_fov_check.py on 2026-11-12 (fov_check/session_20261112_152328, _152614):
+Measured with camera_fov_check.py on 2026-11-12 (data/fov_check/session_20261112_152328, _152614):
 - Front, Camera Module 3 Wide (imx708). A 640x480 request made Picamera2 pick the
   1536x864 sensor mode, which reads only the middle of the sensor. After the 4:3 cut,
   that used 50% of the sensor width and 67% of its height. The 2304x1296 mode reads

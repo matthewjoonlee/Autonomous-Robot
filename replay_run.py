@@ -1,17 +1,17 @@
 """Replay recorded runs through the current lane detector and controller.
 
-    python replay_run.py centering_results/run_X [run ...] [--set KEY=VALUE ...] [--video] [--mine]
+    python replay_run.py data/centering_results/run_X [run ...] [--set KEY=VALUE ...] [--video] [--mine]
 
 Recorded frames, IMU headings, and timestamps go through the same Controller
 the robot uses, then recorded and replayed scorecards are compared. Replay is
 open loop: the robot's recorded motion is fixed, so it shows what the current
 code would measure and command for exactly what the camera saw, not where the
-robot would have gone. Outputs go to replay_results/<run>/ (not committed):
+robot would have gone. Outputs go to data/replay_results/<run>/ (not committed):
 replay.csv, events.jpg (lost-lane and jump frames), and optionally replay.mp4.
 
 --mine proposes regression labels for frames the detector missed or jumped
 on, interpolated from neighboring tracked frames. They are appended to
-regression/labels.csv as `candidate`; review candidates.jpg and change the
+data/regression/labels.csv as `candidate`; review candidates.jpg and change the
 status to `confirmed` (or `rejected`) to make them permanent tests.
 """
 
@@ -30,8 +30,8 @@ from run_metrics import COLUMNS, number, score
 from track_vision import FAR_Y, NEAR_Y, annotate, detect_lane, read_image
 
 ROOT = Path(__file__).resolve().parent
-OUTPUT = ROOT / "replay_results"
-LABELS = ROOT / "regression/labels.csv"
+OUTPUT = ROOT / "data/replay_results"
+LABELS = ROOT / "data/regression/labels.csv"
 LABEL_FIELDS = ("image", "near_x", "far_x", "status", "source", "note")
 JUMP_PX = 15        # Tracked frame this far from its neighbors' interpolation is suspect.
 BRACKET_S = 0.3     # Neighbor search window for interpolated labels.

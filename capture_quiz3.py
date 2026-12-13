@@ -21,7 +21,7 @@ relative to the `z` reference. Move the robot by hand, hold still, then type a c
 If a camera stops responding (e.g. the USB side camera disconnects), the capture gives
 up after a few seconds instead of freezing; the front-only photos keep saving.
 
-Results: quiz3_captures/session_*/ with NNN_front_*.png, NNN_side_*.png, captures.csv.
+Results: data/quiz3_captures/session_*/ with NNN_front_*.png, NNN_side_*.png, captures.csv.
 """
 
 import argparse
@@ -159,7 +159,7 @@ def main():
     parser.add_argument("--legacy-fov", action="store_true", help="old cropped 640x480 front view")
     parser.add_argument("--front", type=int, help="front camera index override")
     parser.add_argument("--side", type=int, help="side camera index override")
-    parser.add_argument("--output", type=Path, default=Path("quiz3_captures"))
+    parser.add_argument("--output", type=Path, default=Path("data/quiz3_captures"))
     args = parser.parse_args()
 
     front = side = imu = None

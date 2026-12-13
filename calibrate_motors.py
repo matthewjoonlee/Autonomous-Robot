@@ -108,7 +108,7 @@ def main():
     parser.add_argument("--max-heading", type=positive_number, default=15,
                         help="abort at this relative angle, maximum 30 degrees")
     parser.add_argument("--execute", action="store_true", help="enable physical hardware trial")
-    parser.add_argument("--output", type=Path, default=Path("motor_calibration"))
+    parser.add_argument("--output", type=Path, default=Path("data/motor_calibration"))
     args = parser.parse_args()
     if args.duration > 2 or args.max_heading > 30:
         parser.error("duration must be <= 2 seconds and max-heading <= 30 degrees")

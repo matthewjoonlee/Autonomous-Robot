@@ -1,4 +1,4 @@
-"""Every confirmed frame in regression/labels.csv must keep passing.
+"""Every confirmed frame in data/regression/labels.csv must keep passing.
 
 The set grows from real runs (replay_run.py --mine, then human review), so a
 detector change can only ship if it still handles every failure seen before.
@@ -17,7 +17,7 @@ NEAR_TOLERANCE_PX, FAR_TOLERANCE_PX = 10, 15
 
 class RegressionFrameTests(unittest.TestCase):
     def test_confirmed_frames(self):
-        with (ROOT / "regression/labels.csv").open(newline="") as source:
+        with (ROOT / "data/regression/labels.csv").open(newline="") as source:
             labels = [label for label in csv.DictReader(source) if label["status"] == "confirmed"]
         self.assertGreaterEqual(len(labels), 10)
         for label in labels:

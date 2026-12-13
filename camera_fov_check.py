@@ -7,7 +7,7 @@ For every camera it prints the sensor modes and how much of the sensor's area th
 current setup (640x480 output, sensor mode left to Picamera2) uses, then repeats
 the capture with the full-sensor mode at the matching aspect ratio. Each camera gets
 a side-by-side image: current setup on the left, full FOV on the right.
-Results go to fov_check/session_*/ (images + report.txt). No motor controller is opened.
+Results go to data/fov_check/session_*/ (images + report.txt). No motor controller is opened.
 """
 
 import argparse
@@ -200,7 +200,7 @@ def sweep(index, session, cv2, np, Picamera2, lines, frames=30):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("fov_check"))
+    parser.add_argument("--output", type=Path, default=Path("data/fov_check"))
     parser.add_argument("--sweep", type=int, metavar="INDEX",
                         help="instead: capture camera INDEX (the USB side camera) at several sizes")
     args = parser.parse_args()

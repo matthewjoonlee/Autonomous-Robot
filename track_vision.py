@@ -21,7 +21,7 @@ from calibrate_track import choose_front, read_heading
 from test_imu import positive_number, signed_delta
 
 
-DEFAULT_SESSION = Path(__file__).resolve().parent / "track_calibration/session_20261005_172428_111633"
+DEFAULT_SESSION = Path(__file__).resolve().parent / "data/track_calibration/session_20261005_172428_111633"
 ROI_TOP, ROI_BOTTOM = 0.56, 0.98
 NEAR_Y, FAR_Y = 0.85, 0.65
 REQUIRE_GREEN_SIDES = False
@@ -432,7 +432,7 @@ def main():
     parser.add_argument("--duration", type=positive_number)
     parser.add_argument("--detector", choices=sorted(DETECTORS), default="lane",
                         help="lane centerline (controller default) or individual dashes")
-    parser.add_argument("--output", type=Path, default=Path("vision_results"))
+    parser.add_argument("--output", type=Path, default=Path("data/vision_results"))
     args = parser.parse_args()
     if args.camera is not None and args.camera < 0:
         parser.error("--camera must be nonnegative")

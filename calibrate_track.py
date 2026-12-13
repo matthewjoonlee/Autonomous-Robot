@@ -39,7 +39,7 @@ def read_heading(imu):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--camera", type=int, help="override the front camera index")
-    parser.add_argument("--output", type=Path, default=Path("track_calibration"))
+    parser.add_argument("--output", type=Path, default=Path("data/track_calibration"))
     args = parser.parse_args()
     if args.camera is not None and args.camera < 0:
         parser.error("--camera must be nonnegative")

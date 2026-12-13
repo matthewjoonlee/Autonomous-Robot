@@ -32,18 +32,18 @@ ROOT = Path(__file__).resolve().parent
 # zones off. Lab-only held-out: median error 0.4-0.6 in, zone exact 93-99%.
 # (four_way_stops_20261115_164039 is a false start: marks seconds apart.)
 DEFAULT_RUNS = [
-    "quiz3_recordings/four_way_stops_20261115_164159",
-    "quiz3_recordings/four_way_stops_20261115_164702",
-    "quiz3_recordings/four_way_stops_20261115_164828",
+    "data/quiz3_recordings/four_way_stops_20261115_164159",
+    "data/quiz3_recordings/four_way_stops_20261115_164702",
+    "data/quiz3_recordings/four_way_stops_20261115_164828",
     # Nov 16, the sunny lobby (exam venue), front-edge tape marks. (lobby_stops_20261116_152119
     # is left out: the side camera recorded black frames.)
-    "quiz3_recordings/lobby_stops_20261116_152506",
+    "data/quiz3_recordings/lobby_stops_20261116_152506",
 ]
 # Original-room runs, for reference or another room: build with --add <run>.
 NOV12_RUNS = [
-    "quiz3_recordings/four_way_20261112_165907",
-    "quiz3_recordings/four_way_20261112_170234",
-    "quiz3_recordings/four_way_stops_20261112_170622",
+    "data/quiz3_recordings/four_way_20261112_165907",
+    "data/quiz3_recordings/four_way_20261112_170234",
+    "data/quiz3_recordings/four_way_stops_20261112_170622",
 ]
 
 
@@ -145,8 +145,8 @@ def check(datasets, names, neighbors=5):
 
 
 def newest_marked_recording():
-    """Newest quiz3_recordings/* folder whose marks.csv has two or more distances."""
-    folders = sorted((ROOT / "quiz3_recordings").glob("*/marks.csv"),
+    """Newest data/quiz3_recordings/* folder whose marks.csv has two or more distances."""
+    folders = sorted((ROOT / "data/quiz3_recordings").glob("*/marks.csv"),
                      key=lambda p: p.stat().st_mtime, reverse=True)
     for marks in folders:
         rows = [r for r in csv.DictReader(marks.open()) if r.get("distance_in")]
@@ -169,7 +169,7 @@ def main(argv=None):
     if args.add_latest:
         latest = newest_marked_recording()
         if latest is None:
-            parser.error("no recording in quiz3_recordings/ has two or more distance marks")
+            parser.error("no recording in data/quiz3_recordings/ has two or more distance marks")
         if latest not in runs:
             runs.append(latest)
         print(f"Adding newest recording: {latest}")

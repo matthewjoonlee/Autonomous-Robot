@@ -187,7 +187,7 @@ def main(argv=None):
     parser.add_argument("--windowed", action="store_true", help="window instead of fullscreen (desktop testing)")
     parser.add_argument("--set", nargs="+", action="extend", default=[], metavar="KEY=VALUE",
                         help=f"tuning overrides; keys: {', '.join(TUNABLE)}")
-    parser.add_argument("--output", type=Path, default=Path("centering_results"))
+    parser.add_argument("--output", type=Path, default=Path("data/centering_results"))
     args = parser.parse_args(argv)
     if args.leg_ft is not None and args.leg_ft > 100:
         parser.error("--leg-ft must be <= 100")
