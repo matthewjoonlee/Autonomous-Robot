@@ -125,4 +125,6 @@ Modes on the touchscreen: **Lane** (Station 3 lane tests), **Endpoint** (Station
 
 | Date | Station / test | Observed failure or measurement | Next change | Retest |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| Dec 13 | Station 3 lane (center, edges, pushes, mat) | Hard push: one-edge readings taken for the wrong side, steering flipped, 60° off. Mat missed in brighter light; jerky last 16 in. Robot ~0.6 in left of center | IMU/odometry check of lane readings; blue-grey = mat; IMU hold within 20 in of mat; trim 0.6 in; gain 8 + smoother steering | Aligned, pushes recover; "a little jerky" (later smoothed) |
+| Dec 13 | Station 4 one intersection (R, L, S, P) | False intersections from lone yellow blobs; turns ~3 in late; Turn zone call late/early; swinging on approach | 2+ dashes (24+ in) or 4+ dashes to lock; capture-time odometry; turn at −11 in; Turn zone at −4 in; IMU hold from 20 in | Better, less jerky. Turns 88–92°, ±2.5 in spread around center, lane fixes it after |
+| Dec 13 | Station 5 full course (P, R, R, L, R, mat) | **Clean run**, 131 s. Pause 4.0 s; all signs read ~40 in; 4 turns 89–92°; worst exit 4.8 in off (2nd right), back under 1 in within ~2 s; stopped 18 in onto mat | — | Repeat for consistency |
