@@ -3,6 +3,7 @@
 # 5-8-2026
 # Professor McLaughlin
 ##########################################################################
+import os
 import pygame
 import time
 from sabertooth import Sabertooth
@@ -44,6 +45,7 @@ def main():
             sound = USB_SoundController(volume=AMBIENT_VOLUME)
             ambient = AmbientSound(sound)
             print(f"Ambient sound ON ({len(ambient.files)} sounds). Triangle: pause/restart. D-pad up/down: volume.")
+            print("  " + ", ".join(os.path.basename(f) for f in ambient.files))
         except Exception as exc:
             print(f"WARNING: ambient sound unavailable ({exc}). Driving still works.")
 
@@ -71,7 +73,9 @@ def main():
                     sound.set_volume(volume)
                     sound.volume = volume          # so the next press steps from here
                     print(f"Volume {volume:.1f}")
-                ambient.update(current_time)
+                played = ambient.update(current_time)
+                if played:
+                    print(f"  ambient: {os.path.basename(played)}")
 
             # Move the robot if left joystick is moved
             if ps5.control_request["reqLeftJoyMade"]:
