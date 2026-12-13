@@ -13,16 +13,28 @@ from ps5_controller import PS5_Controller
 # 1-5 s while driving. Triangle pauses/restarts it; D-pad up/down changes the volume.
 AMBIENT_VOLUME = 0.6
 
-def soften(value, limit=127):
-    # Squared stick response: half stick gives a quarter of full speed, so small
-    # pushes are gentle, while full stick still reaches full speed.
-    scaled = value / limit
-    return round(limit * scaled * abs(scaled))
+# Driving modes (Square switches). COURSE is for the Station 2 manual course: full
+# stick was too fast to keep the center wheel on the tape, so speed and steering are
+# capped. Each axis starts at the smallest command that moves the robot (Dec 12
+# motor calibration: ~22 forward, ~8 turn) and rises gently (squared) to its cap.
+#           name       (min, max) speed   (min, max) turn
+MODES = [("COURSE",   (22, 45),           (8, 30)),
+         ("FULL",     (0, 127),           (0, 127))]
+DEADZONE = 13   # stick counts (of 127) ignored around center
 
-def move_robot(saber, control_request):
+def soften(value, low, high, limit=127):
+    # Squared stick response from low (just past the dead zone) to high (full stick).
+    if abs(value) < DEADZONE:
+        return 0
+    fraction = (abs(value) - DEADZONE) / (limit - DEADZONE)
+    magnitude = low + (high - low) * fraction ** 2
+    return round(magnitude if value > 0 else -magnitude)
+
+def move_robot(saber, control_request, mode):
     # Sends motor commands to the Sabertooth motor controller.
-    speed = -soften(control_request["reqLeftJoyYValue"])
-    turn = -soften(control_request["reqLeftJoyXValue"])
+    _, speed_range, turn_range = mode
+    speed = -soften(control_request["reqLeftJoyYValue"], *speed_range)
+    turn = -soften(control_request["reqLeftJoyXValue"], *turn_range)
     saber.drive(speed, turn)
 
 def main():
@@ -36,6 +48,8 @@ def main():
         saber = Sabertooth()
         saber.set_ramping(8)  # Fast Ramping 1-10, Slow 11-20, Intermediate 21-80
         isMoving = False
+        mode_index = 0
+        print(f"Driving mode {MODES[mode_index][0]} (Square switches COURSE / FULL).")
 
         # Ambient sound: never blocks; ambient.update() only checks the clock.
         ambient = None
@@ -64,6 +78,10 @@ def main():
                 ps5.check_controls()
                 ps5_last_check_time = current_time
 
+            if ps5.control_request["reqSquare"]:
+                mode_index = (mode_index + 1) % len(MODES)
+                print(f"Driving mode {MODES[mode_index][0]}")
+
             if ambient is not None:
                 if ps5.control_request["reqTriangle"]:
                     print("Ambient sound", "ON" if ambient.toggle(current_time) else "OFF")
@@ -80,7 +98,7 @@ def main():
             # Move the robot if left joystick is moved
             if ps5.control_request["reqLeftJoyMade"]:
                 if current_time - motor_controller_last_check_time >= motor_controller_loop_interval:
-                    move_robot(saber, ps5.control_request)
+                    move_robot(saber, ps5.control_request, MODES[mode_index])
                     isMoving = True
                     motor_controller_last_check_time = time.time()
             else:
