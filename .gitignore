@@ -35,3 +35,6 @@ demo_videos/**/*.m4v
 # Spoken ambient lines, rendered on the Pi by Festival (ambient.py)
 sounds/ambient/ho_ho_ho.wav
 sounds/ambient/merry_christmas.wav
+
+# Clips cut from commercial songs: kept on the laptop/robot only, not in the public repo
+sounds/ambient/all_i_want_for_christmas.wav
