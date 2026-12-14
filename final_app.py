@@ -229,6 +229,16 @@ class App:
 
     # ------------------------------------------------------------ display
     def show(self):
+        if self.args.ui == "fsd":
+            import fsd_screen
+            canvas = fsd_screen.render(self.frames["front"], self.road, self.sign, self.course,
+                                       MODE_NAMES[self.mode], self.heading, self.applied,
+                                       self.message or self.course.message, self.lost,
+                                       sign_mode=self.mode != "lane")
+            self.display.set_frame(canvas)
+            if self.recorder:
+                self.recorder.write_screen(canvas)
+            return
         import cv2
         from annotations import draw, label
         canvas = np.zeros((400, 800, 3), dtype=np.uint8)
@@ -368,6 +378,8 @@ def main(argv=None):
                         help="degrees of aim per inch off center (higher = centers faster, may weave)")
     parser.add_argument("--trim-in", type=float, default=Settings.center_trim_in,
                         help="inches the robot sits LEFT of center when the screen says centered")
+    parser.add_argument("--ui", choices=("fsd", "classic"), default="fsd",
+                        help="screen: drawn road + large cameras (fsd), or the Dec 13 layout (classic)")
     parser.add_argument("--smooth-turns", action="store_true",
                         help="signed LEFT/RIGHT as a driving arc (no stop at the turn point; "
                              "Final Requirements 7.4 asks for the stop, so off by default)")
