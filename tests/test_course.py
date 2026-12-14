@@ -10,23 +10,29 @@ from course import AXLE_IN, Course, Lane, Settings
 class Robot:
     """Straight-line kinematics: forward speed per command, in-place turns at 45 deg/s."""
 
-    def __init__(self, cross_at=46.0, mat_at=None):
+    def __init__(self, cross_at=46.0, mat_at=None, sides=(True, True)):
         self.x = 0.0                 # bumper distance driven
         self.heading = 0.0
         self.cross_at, self.mat_at = cross_at, mat_at
+        self.sides = sides           # cross dashes seen (left, right); one side = a corner
+        self.arcs = False            # steering while driving turns the robot: only while the
+                                     # course drives an arc (the synthetic lane readings don't
+                                     # follow the heading)
 
     def step(self, command, dt):
         speed, turn = command
         self.x += (4.6 * speed / 22 if speed > 0 else 0.0) * dt
         if speed == 0 and turn:
             self.heading += (-1 if turn > 0 else 1) * 45.0 * dt
+        elif turn and self.arcs:     # steering while driving: ~0.85 deg/s per unit above 5
+            self.heading += (-1 if turn > 0 else 1) * 0.85 * max(0, abs(turn) - 5) * dt
 
     def perception(self, frame_id, t):
         lane = {"center_in": 0.0, "heading_deg": 0.0, "edges": "both"}
         cross = None
         D = None if self.cross_at is None else self.cross_at - self.x
         if D is not None and 2.0 < D < 48.0:
-            cross = {"x_in": D, "dashes": 3, "left": False, "right": True}
+            cross = {"x_in": D, "dashes": 3, "left": self.sides[0], "right": self.sides[1]}
         mat = None
         if self.mat_at is not None:
             E = self.mat_at - self.x
@@ -36,8 +42,8 @@ class Robot:
                 "cross": cross, "mat": mat}
 
 
-def run(mode, sign, robot, seconds=40.0):
-    course = Course(mode)
+def run(mode, sign, robot, seconds=40.0, settings=None):
+    course = Course(mode, settings)
     t, dt, frame, said, applied = 0.0, 0.04, 0, [], (0, 0)
     course.start(t, robot.heading)
     while t < seconds and course.state not in ("complete", "stopped"):
@@ -46,6 +52,7 @@ def run(mode, sign, robot, seconds=40.0):
         command = course.update(t, robot.heading, applied, robot.perception(frame, t), sign)
         said += [(round(t, 1), p, course.D) for p in course.say]
         course.say.clear()
+        robot.arcs = course.state == "curving"
         robot.step(command, dt)
         applied = command
         t += dt
@@ -100,6 +107,35 @@ class CourseTest(unittest.TestCase):
         phrases = [p for _, p, _ in said]
         self.assertIn("Reading sign", phrases)
         self.assertIn("No sign. Going straight", phrases)
+
+    def test_corner_follows_the_curve(self):
+        for sides, side, final in (((True, False), "left", -90.0), ((False, True), "right", 90.0)):
+            robot = Robot(sides=sides)
+            course, said = run("one", None, robot)
+            phrases = [p for _, p, _ in said]
+            self.assertIn(f"Curve ahead, turning {side}", phrases)
+            self.assertIn("Following the curve", phrases)
+            for p in ("Reading sign", "Pause zone", "Entering intersection", "Turn zone", "Turn complete"):
+                self.assertNotIn(p, phrases)
+            self.assertAlmostEqual(robot.heading, final, delta=6.0)
+            self.assertEqual(course.state, "complete")
+
+    def test_one_sided_with_a_sign_is_an_intersection(self):
+        robot = Robot(sides=(True, False))
+        course, said = run("one", "LEFT", robot)
+        phrases = [p for _, p, _ in said]
+        self.assertNotIn("Following the curve", phrases)
+        self.assertIn("Turning left", phrases)
+        self.assertAlmostEqual(robot.heading, -90.0, delta=3.0)
+
+    def test_smooth_turns_arc_for_signed_turn(self):
+        robot = Robot()
+        course, said = run("one", "RIGHT", robot, settings=Settings(smooth_turns=True))
+        phrases = [p for _, p, _ in said]
+        self.assertIn("Turning right", phrases)
+        self.assertIn("Turn complete", phrases)
+        self.assertAlmostEqual(robot.heading, 90.0, delta=6.0)
+        self.assertEqual(course.state, "complete")
 
     def test_lane_mode_stops_on_mat(self):
         robot = Robot(cross_at=None, mat_at=40.0)

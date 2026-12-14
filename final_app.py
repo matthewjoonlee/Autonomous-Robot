@@ -49,6 +49,7 @@ BUTTONS = [
     {"handle": "quit", "text": "QUIT", "bg_color": (90, 90, 90), "text_color": (255, 255, 255)},
 ]
 MOTOR_INTERVAL = 0.04
+TOP_CAMERA_MISSING = "Top camera lost. Restart the program."
 
 
 def all_phrases():
@@ -57,7 +58,8 @@ def all_phrases():
     phrases |= {"Starting", "Turn complete", "Continuing straight", "Going straight",
                 "No sign. Going straight", "Correcting left", "Correcting right", "Centered",
                 "Run complete", "Stopped", "Ready", "Lane lost. Stopping.", "Camera lost. Stopping.",
-                "Off course. Stopping.", "No heading. Stopping.", "No lane found. Stopping."}
+                "Off course. Stopping.", "No heading. Stopping.", "No lane found. Stopping.",
+                "Curve ahead, turning left", "Curve ahead, turning right", TOP_CAMERA_MISSING}
     return sorted(phrases)
 
 
@@ -107,7 +109,7 @@ class App:
         self.speech, self.road_worker, self.sign_worker, self.recorder = speech, road, signs, recorder
         self.settings = Settings(lane_speed=args.speed, slow_speed=args.slow_speed, max_turn=args.max_turn,
                                  pause_s=args.pause_s, lane_gain=args.lane_gain,
-                                 center_trim_in=args.trim_in)
+                                 center_trim_in=args.trim_in, smooth_turns=args.smooth_turns)
         self.mode = args.mode
         self.course = Course(self.mode, self.settings)
         self.frames = {"front": None, "usb": None}
@@ -129,7 +131,7 @@ class App:
         pressed, held, stick = self.pad.poll() if self.pad else (set(), set(), (0.0, 0.0))
         self.pad_state = (pressed, held, stick)
         events = set(self.display.poll_events())
-        running = self.course.state in ("driving", "turning", "pausing", "wait_sign")
+        running = self.course.state in ("driving", "turning", "curving", "pausing", "wait_sign")
         if CIRCLE in pressed or "stop" in events:
             self.course.stop("Stopped")
             self.motors((0, 0), force=True)
@@ -138,7 +140,12 @@ class App:
             self.course = Course(self.mode, self.settings)
             self.speech.add(MODE_SPOKEN[self.mode], now, urgent=True)
             self.message = f"{MODE_NAMES[self.mode]}: press START"
-        if (CROSS in pressed or "start" in events) and not running:
+        if (CROSS in pressed or "start" in events) and not running and self.cameras.get("usb") is None:
+            # Dec 13: the top camera dropped out between runs and the next run drove on the
+            # front camera alone. Lane centering and intersections need it: don't start.
+            self.speech.add(TOP_CAMERA_MISSING, now, urgent=True)
+            self.message = "TOP CAMERA LOST - restart the program (check its USB cable)"
+        elif (CROSS in pressed or "start" in events) and not running:
             self.course = Course(self.mode, self.settings)
             self.course.start(now, self.heading)
             if self.sign_worker:
@@ -361,6 +368,9 @@ def main(argv=None):
                         help="degrees of aim per inch off center (higher = centers faster, may weave)")
     parser.add_argument("--trim-in", type=float, default=Settings.center_trim_in,
                         help="inches the robot sits LEFT of center when the screen says centered")
+    parser.add_argument("--smooth-turns", action="store_true",
+                        help="signed LEFT/RIGHT as a driving arc (no stop at the turn point; "
+                             "Final Requirements 7.4 asks for the stop, so off by default)")
     parser.add_argument("--pause-s", type=float, default=4.0, help="PAUSE sign stop (judged 3-5 s)")
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--volume", type=float, default=1.0)

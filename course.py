@@ -42,7 +42,7 @@ PHASE_TEXT = {
     "pausing": "Pausing", "entering": "Entering intersection", "turn_zone": "Turn zone",
     "turning": "Turning", "exiting": "Exiting intersection", "continue": "Continue travel",
     "end_ahead": "End mat ahead", "complete": "Course complete", "stopped": "Stopped",
-    "wait_sign": "Reading sign",
+    "wait_sign": "Reading sign", "curving": "Following the curve",
 }
 SIGN_WORDS = {"LEFT": "Left", "RIGHT": "Right", "STRAIGHT": "Straight", "PAUSE": "Pause"}
 ACTION_WORDS = {"LEFT": "Turning left", "RIGHT": "Turning right", "STRAIGHT": "Going straight",
@@ -72,12 +72,22 @@ class Settings:
     cross_first_dashes: int = 2   # ... and only from readings with 2+ dashes in a row
     turn_zone_in: float = -4.0    # "Turn zone": bumper this far past the cross road's center line
                                   # (Dec 13: -7 sounded late, 0 early)
-    turn_at_in: float = -11.0     # start a left/right turn with the bumper this far past the center
+    turn_at_in: float = -12.5     # start a left/right turn with the bumper this far past the center
                                   # line. Geometry says -13.25 (drive wheels over it), but Dec 13
                                   # turns ended ~3 in past the outgoing road's center (1 in was
                                   # vision lag, since fixed): the robot rolls on and pivots ahead
-                                  # of the axle
+                                  # of the axle. With the 1 s stop (Dec 13 full runs) all five
+                                  # turns ended early, 1.7 in on average: -11 -> -12.5
     turn_pause_s: float = 1.0     # stop this long at the turn point, then turn
+    curve_radius_in: float = 12.0 # corners (and --smooth-turns): drive a quarter circle this
+                                  # big around the corner, ending on the new road's center line
+    curve_feedforward: int = 28   # steering for that arc's ~22 deg/s at slow speed (Dec 12:
+                                  # ~0.85 deg/s per command unit above the dead zone of 5)
+    curve_max_turn: int = 45
+    corner_one_side: float = 0.8  # no sign + dashes on one side this often = a corner, not an
+                                  # intersection (Dec 13: corner 53/53 left, 7/53 right; real
+                                  # intersections both sides or a sign)
+    smooth_turns: bool = False    # signed LEFT/RIGHT as an arc too (no stop at the turn point)
     cross_hold_in: float = 20.0   # cross road this close: stop reading the lane, hold the heading
                                   # (its edges break the road edges: lane jumps ~1 in, full-lock
                                   # steering on the approach)
@@ -345,6 +355,7 @@ class Course:
         self.perception_t = None
         self.command = (0, 0)
         self.turn = None
+        self.curve = None
         self.until = None
         self.action = None
         self.sign_label = None
@@ -392,6 +403,7 @@ class Course:
             self._say(reason)
         self.command = (0, 0)
         self.turn = None
+        self.curve = None
 
     # ---------------------------------------------------------- perception
     def _heading_at(self, t):
@@ -431,6 +443,11 @@ class Course:
         self.cross.observe(cross["x_in"] if cross else None, self.odo, rt, command, self._distance_at(rt))
         if cross and self.cross.locked:
             self.branches = (cross["left"], cross["right"])
+            if self.inter is not None and cross["dashes"] >= 2:
+                sides = self.inter.setdefault("sides", [0, 0, 0])   # readings, left, right
+                sides[0] += 1
+                sides[1] += bool(cross["left"])
+                sides[2] += bool(cross["right"])
         mat = road.get("mat")
         if mat:
             self.mat_seen += 1
@@ -485,6 +502,8 @@ class Course:
             self.stop("Camera lost. Stopping.")
             return self.command
 
+        if self.state == "curving":
+            return self._curve_step(t, heading)
         if self.state == "turning":
             if self.turn is None:                        # stopped at the turn point first
                 if t < self.until:
@@ -609,6 +628,7 @@ class Course:
         if self.mode != "lane" and label and not self.sign_announced and not inter.get("entered"):
             self.sign_announced = True
             self.action = label
+            inter["corner"] = False                      # a sign after all: an intersection
             self._say(f"{SIGN_WORDS[label]} sign, {PLAN_WORDS[label]}")
         action = "STRAIGHT" if self.mode == "lane" else self.action
 
@@ -620,16 +640,27 @@ class Course:
 
         if D is None:
             return s.slow_speed
+        if (not silent and self.action is None and not inter.get("corner_checked")
+                and D <= s.pause_zone_in):
+            inter["corner_checked"] = True
+            side = self._corner_side(inter)
+            if side:                                     # a corner: one way to go, no sign
+                inter["corner"] = True
+                self.action = "CURVE_" + side.upper()
+                self._say(f"Curve ahead, turning {side}")
+        corner = inter.get("corner")
+        quiet = silent or corner                         # no intersection phases for a corner
         if D <= s.pause_zone_in and not inter.get("pause_zone"):
             inter["pause_zone"] = True
-            if not silent:
+            if not quiet:
                 self._phase("pause_zone")
         if not inter.get("decided") and D <= s.pause_stop_in:
             inter["decided"] = True
             if silent:                                   # lane mode: just drive through
                 action = None
                 inter["silent"] = True
-        if not inter.get("decided_action") and inter.get("decided") and not inter.get("silent"):
+        if (not inter.get("decided_action") and inter.get("decided") and not inter.get("silent")
+                and not corner):
             inter["decided_action"] = True
             if action is None:                           # nothing read yet: stop and look
                 self.state, self.until = "wait_sign", t + s.sign_wait_s
@@ -643,13 +674,23 @@ class Course:
             inter["entered"] = True
             if self.lane.road_dir is not None:
                 inter["road_dir"] = self.lane.road_dir
-            if not silent:
+            if not quiet:
                 self._phase("entering")
+        arc = corner or (s.smooth_turns and self.action in ("LEFT", "RIGHT") and not silent)
+        if arc and inter.get("turned_at") is None and D <= s.curve_radius_in - AXLE_IN:
+            # Quarter circle: starts with the drive axle curve_radius_in before the new
+            # road's center line (the cross line), ends on it.
+            right = self.action in ("RIGHT", "CURVE_RIGHT")
+            road_dir = inter.get("road_dir", self.lane.road_dir)
+            self.curve = {"start": road_dir, "sign": 1.0 if right else -1.0, "s0": self.odo.distance}
+            self.state = "curving"
+            self._phase("curving", True if corner else ACTION_WORDS[self.action])
+            return self._curve_step(t, self._last_heading())
         if D <= self.s.turn_zone_in and not inter.get("turn_zone"):
             inter["turn_zone"] = True
-            if not silent:
+            if not quiet:
                 self._phase("turn_zone")
-        if self.action in ("LEFT", "RIGHT") and not silent and D <= self.s.turn_at_in:
+        if self.action in ("LEFT", "RIGHT") and not silent and not arc and D <= self.s.turn_at_in:
             # Final Requirements 7.4: "pause at the TURN location inside the intersection".
             # Stopping fully also makes the pivot start the same way every time.
             self.turn_target = inter["road_dir"] + (90.0 if self.action == "RIGHT" else -90.0)
@@ -660,7 +701,7 @@ class Course:
             return 0
         if D <= -(BODY_IN / 2 + CROSS_HALF_IN) and not inter.get("exiting"):
             inter["exiting"] = True
-            if not silent:
+            if not quiet:
                 self._phase("exiting")
         if D <= -(BODY_IN + CROSS_HALF_IN + s.continue_margin_in):
             return self._finish_intersection()
@@ -676,10 +717,54 @@ class Course:
             self._say("Going straight" if read else "No sign. Going straight")
         # LEFT / RIGHT: already said with the sign; "Turning ..." when the turn starts.
 
+    def _corner_side(self, inter):
+        """"left"/"right" if the cross dashes were (almost) only on that side, else None."""
+        n, left, right = inter.get("sides", (0, 0, 0))
+        if n < 5:
+            return None
+        if left >= self.s.corner_one_side * n and right <= (1 - self.s.corner_one_side) * n:
+            return "left"
+        if right >= self.s.corner_one_side * n and left <= (1 - self.s.corner_one_side) * n:
+            return "right"
+        return None
+
+    def _last_heading(self):
+        return self.headings[-1][1] if self.headings else None
+
+    def _curve_step(self, t, heading):
+        """Quarter-circle arc at slow speed: the heading follows the distance driven
+        (90 deg over a quarter of the circle); feedforward steering + heading hold."""
+        c, s = self.curve, self.s
+        if heading is None:
+            self.stop("No heading. Stopping.")
+            return self.command
+        arc_len = math.pi / 2 * s.curve_radius_in
+        driven = self.odo.distance - c["s0"]
+        target = c["start"] + c["sign"] * 90.0 * min(1.0, driven / arc_len)
+        final = c["start"] + c["sign"] * 90.0
+        error_final = (heading - final + 180) % 360 - 180
+        if (driven >= arc_len and abs(error_final) < 6.0) or driven >= arc_len + 12.0:
+            self.lane.road_dir = final
+            self.lane.reset_center()
+            self.curve = None
+            self.state = "driving"
+            self.inter["turned_at"] = self.odo.distance
+            if not self.inter.get("corner"):
+                self._say("Turn complete")
+                self._phase("exiting")
+            self.command = (s.slow_speed, 0)
+            return self.command
+        error = (heading - target + 180) % 360 - 180
+        feedforward = -c["sign"] * s.curve_feedforward if driven < arc_len else 0   # right = negative raw
+        turn = feedforward + hold_turn(error, s.curve_max_turn)
+        turn = int(max(-s.curve_max_turn, min(s.curve_max_turn, turn)))
+        self.command = (s.slow_speed, turn)
+        return self.command
+
     def _finish_intersection(self):
         self.inter["continued"] = True
         self.lane.seen_t = self.last_t      # lane readings resume now: restart the lost timer
-        if self.mode != "lane":
+        if self.mode != "lane" and not self.inter.get("corner"):
             self._phase("continue")
         self.inter = None
         self.cross.reset()
