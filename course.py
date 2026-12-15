@@ -618,6 +618,11 @@ class Course:
         if self.inter is None:
             if self.mode == "one" and self.done_at is not None:
                 return s.lane_speed                    # one intersection done: just drive on
+            if self.mode != "one" and self.mat.distance(self.odo) is not None:
+                # Driving onto the end mat: nothing past it is an intersection. Dec 15 demo:
+                # the mat's far edge was read as a cross road 27 in ahead while on the mat,
+                # and the robot stopped 3 s to "read the sign" before completing.
+                return s.lane_speed
             if D is None or D > s.read_in:
                 if self.phase not in ("lane", "end_ahead"):
                     self._phase("lane", False)
@@ -786,7 +791,9 @@ class Course:
         if E is None or self.mode == "one":
             return False
         if self.phase != "end_ahead" and self.phase != "complete":
-            self._phase("end_ahead")
+            # said once: right after a turn "Continue travel" comes in between
+            self._phase("end_ahead", not getattr(self, "mat_announced", False))
+            self.mat_announced = True
         if E <= -self.s.mat_stop_in:
             self.state = "complete"
             self.command = (0, 0)

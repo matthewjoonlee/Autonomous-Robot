@@ -137,6 +137,16 @@ class CourseTest(unittest.TestCase):
         self.assertAlmostEqual(robot.heading, 90.0, delta=6.0)
         self.assertEqual(course.state, "complete")
 
+    def test_no_intersection_once_the_end_mat_is_seen(self):
+        # Dec 15 demo: a cross road read past the mat made the robot stop to read a sign
+        robot = Robot(cross_at=62.0, mat_at=40.0)
+        course, said = run("full", None, robot)
+        phrases = [p for _, p, _ in said]
+        self.assertNotIn("Read the sign", phrases)
+        self.assertNotIn("Reading sign", phrases)
+        self.assertIn("Course complete", phrases)
+        self.assertEqual(course.state, "complete")
+
     def test_lane_mode_stops_on_mat(self):
         robot = Robot(cross_at=None, mat_at=40.0)
         course, said = run("lane", None, robot)
