@@ -81,7 +81,7 @@ class Settings:
                                   # vision lag, since fixed): the robot rolls on and pivots ahead
                                   # of the axle. With the 1 s stop (Dec 13 full runs) all five
                                   # turns ended early, 1.7 in on average: -11 -> -12.5
-    turn_pause_s: float = 1.0     # stop this long at the turn point, then turn
+    turn_pause_s: float = 0.5     # stop this long at the turn point, then turn (Dec 15: 1.0 felt long)
     curve_radius_in: float = 12.0 # corners (and --smooth-turns): drive a quarter circle this
                                   # big around the corner, ending on the new road's center line
     curve_feedforward: int = 28   # steering for that arc's ~22 deg/s at slow speed (Dec 12:
