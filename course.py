@@ -704,6 +704,8 @@ class Course:
             self.command = (0, 0)
             self._phase("turning", ACTION_WORDS[self.action])
             return 0
+        if self.action in ("LEFT", "RIGHT") and not silent and not arc:
+            return s.slow_speed          # the pivot comes first; "Exiting" is said after it
         if D <= -(BODY_IN / 2 + CROSS_HALF_IN) and not inter.get("exiting"):
             inter["exiting"] = True
             if not quiet:
