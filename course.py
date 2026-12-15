@@ -64,9 +64,10 @@ class Settings:
     lane_max_target: float = 25.0
     steer_step: int = 3           # steering command change per update, at most (0 -> 20 in ~0.3 s)
     lane_min_command: int = 7     # small corrections at least this (motor dead zone ~5)
-    center_trim_in: float = 1.0   # robot looks this far LEFT of center when the cameras say centered
+    center_trim_in: float = 1.3   # robot looks this far LEFT of center when the cameras say centered
                                   # (Dec 13 lab: 1/2-3/4 in -> 0.6; Dec 15 demo room after the
-                                  # morning check: a little right of center -> 1.0)
+                                  # morning check, placed ~0.5 in off: its video read with the Dec 14
+                                  # calibration shows the robot 0.7 in right of the Dec 14 runs -> 1.3)
     read_in: float = 40.0
     cross_first_in: float = 24.0  # a cross road is first locked this far out or more (real ones are
                                   # seen from 40-48 in; Dec 13 false locks came from 12-16 in)
