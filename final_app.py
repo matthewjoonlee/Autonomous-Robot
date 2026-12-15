@@ -377,7 +377,7 @@ def main(argv=None):
     parser.add_argument("--lane-gain", type=float, default=Settings.lane_gain,
                         help="degrees of aim per inch off center (higher = centers faster, may weave)")
     parser.add_argument("--trim-in", type=float, default=Settings.center_trim_in,
-                        help="inches the robot sits LEFT of center when the screen says centered")
+                        help="higher = robot drives further RIGHT, lower = further LEFT (inches)")
     parser.add_argument("--ui", choices=("fsd", "classic"), default="fsd",
                         help="screen: drawn road + large cameras (fsd), or the Dec 13 layout (classic)")
     parser.add_argument("--smooth-turns", action="store_true",
