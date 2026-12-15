@@ -75,12 +75,14 @@ class Settings:
     cross_first_dashes: int = 2   # ... and only from readings with 2+ dashes in a row
     turn_zone_in: float = -4.0    # "Turn zone": bumper this far past the cross road's center line
                                   # (Dec 13: -7 sounded late, 0 early)
-    turn_at_in: float = -12.5     # start a left/right turn with the bumper this far past the center
+    turn_at_in: float = -14.0     # start a left/right turn with the bumper this far past the center
                                   # line. Geometry says -13.25 (drive wheels over it), but Dec 13
                                   # turns ended ~3 in past the outgoing road's center (1 in was
                                   # vision lag, since fixed): the robot rolls on and pivots ahead
                                   # of the axle. With the 1 s stop (Dec 13 full runs) all five
-                                  # turns ended early, 1.7 in on average: -11 -> -12.5
+                                  # turns ended early, 1.7 in on average: -11 -> -12.5. Dec 15 demo
+                                  # room: 15 turns ended 1.3 in early on average (latest run 2.5)
+                                  # -> -14.0 (the axle still pivots inside the intersection)
     turn_pause_s: float = 0.5     # stop this long at the turn point, then turn (Dec 15: 1.0 felt long)
     curve_radius_in: float = 12.0 # corners (and --smooth-turns): drive a quarter circle this
                                   # big around the corner, ending on the new road's center line
